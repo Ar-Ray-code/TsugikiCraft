@@ -113,6 +113,7 @@ cable:
       clamp_width_mm: 5
   corner_style: fillet            # pass waypoints: spline (default) | fillet between known headings
   # corner_radius_mm: 30          # corner / fillet radius (default: bundle bend limit x 1.02)
+  # join_clamps: 2                # clamps at the implicit join corner (default: as the last corner)
   optimize: true
 
 obstacles: []                     # enclosures etc. (.stl/.obj in mm Z-up, .glb/.gltf in m Y-up)
@@ -173,7 +174,7 @@ port A ── straight ──> fix_1 ── straight ──> fix_2 ... fix_n ─
 * **Two clamps sandwich each fixed point**, one on the incoming leg and one on the outgoing leg, just outside the bend (`clamp_offset_mm`).
 * The first corner must lie on the first connector's pull-out line.
 * `turn` on a corner is checked against the next corner. On the last corner `turn` is required, because it sets the heading of the last leg.
-* That last leg is joined to the second connector's pull-out line by one implicit corner. In example 003 this is a 45° join into the rotated XT60.
+* That last leg is joined to the second connector's pull-out line by one implicit corner. In example 003 this is a 45° join into the rotated XT60. The join corner is clamped like the others. It takes the clamp width and offset from the last corner, and `cable.join_clamps: 0|1|2` overrides the count.
 * Nothing is optimised; the geometry is fully determined by the points and the radius.
 * Every leg must be long enough for the bends, the straight connector roots and the clamps. Otherwise the build stops with an error that names the leg.
 * The +/− twist between the two connector orientations is applied only on straight legs, never inside a bend.

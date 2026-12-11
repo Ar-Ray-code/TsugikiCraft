@@ -160,6 +160,9 @@ class Cable(_Strict):
         "spline", description="waypoint routing: 'fillet' makes every gap between two known headings an exact "
                               "straight -> arc -> straight (falls back to spline where that is impossible)")
     corner_radius_mm: float | None = Field(None, gt=0, description="fillet radius (default: bundle bend limit x 1.02)")
+    join_clamps: Literal[0, 1, 2] | None = Field(
+        None, description="corner routing: clamps at the implicit join corner into the second connector "
+                          "(default: same as the last corner; width / offset are taken from it)")
     optimize: bool = True
 
 

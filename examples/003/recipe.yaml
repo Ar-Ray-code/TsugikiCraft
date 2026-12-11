@@ -3,7 +3,7 @@
 # points and turns 90 deg only at a point (rounded with the bend radius). Two clamps sandwich each
 # point, one on the incoming leg and one on the outgoing leg.
 #   xt60_a pull-out +Z -> fix_1 -> +X -> fix_2 -> +Y -> fix_3 -> -Z -> fix_4 -> -X
-#   -> (45 deg join) -> xt60_b
+#   -> (45 deg join, also clamped on both legs) -> xt60_b
 # Clamps are visual only (never collision-checked); hide them with output.show_clamps: false or
 # --hide-clamps. The route may be much longer than the direct connection.
 # Paths are relative to this file. All lengths in mm, world frame is Z-up / right-handed.
@@ -46,6 +46,7 @@ cable:
       turn: {axis: y, deg: 90}    # -Z -> -X (then one 45 deg join into xt60_b)
   # each corner: clamps: 2 (default), clamp_width_mm: 5, clamp_offset_mm: 3
   # corner_radius_mm: 30.0    # default: bundle bend limit x 1.02
+  join_clamps: 2              # the 45 deg join corner into xt60_b is clamped on both legs too
   bundle:
     enabled: true
     # outer_diameter_mm: 11.7   # default: pin pitch (7.2) + wire OD (4.5)

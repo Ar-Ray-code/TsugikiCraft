@@ -207,7 +207,9 @@ def test_corner_route_is_manhattan():
     assert [r["heading_change_deg"] for r in rep] == [90.0, 90.0, 90.0, 90.0]
     assert rep[-1]["kind"].startswith("corner (implicit")
     assert all(r["position_error_mm"] < 1e-6 and r["direction_error_deg"] < 1e-6 for r in rep)
-    assert all(len(r["clamps"]) == 2 for r in rep[:3])
+    assert all(len(r["clamps"]) == 2 for r in rep)            # incl. the implicit join corner
+    _, infos0 = corner_route("bundle", start, end, corners, radius=26.0, tangent_length=30, join_clamps=0)
+    assert infos0[-1].clamp_centres == [] and len(infos0[0].clamp_centres) == 2
     # clamps sandwich the corner: one on the incoming leg, one on the outgoing leg
     c1 = rep[0]["clamps"]
     assert c1[0]["at_length_mm"] < rep[0]["at_length_mm"] < c1[1]["at_length_mm"]

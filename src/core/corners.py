@@ -5,7 +5,7 @@
 * Consecutive vertices are joined by straight legs; the cable changes direction only at the fixed
   points, where the corner is rounded with a circular arc of the bend-radius limit (fillet).
 * Two clamps per fixed point sit on the incoming and outgoing legs, just outside the arc, so the
-  fixed point is held between them.
+  fixed point is held between them. The implicit join corner gets clamps too (join_clamps).
 * The first corner must lie on the pull-out line of the first connector. The heading after the last
   corner comes from its `turn`, and that line is joined to the pull-out line of the second connector
   with one more (implicit) corner J, unless it already meets that connector straight.
@@ -64,7 +64,9 @@ def _line_intersection(p0, d0, p1, d1):
 
 
 def corner_route(name: str, start: Port, end: Port, corners: list[CornerSpec], radius: float,
-                 tangent_length: float, step_mm: float = 1.0) -> tuple[CableRoute, list[CornerInfo]]:
+                 tangent_length: float, step_mm: float = 1.0,
+                 join_clamps: int | None = None) -> tuple[CableRoute, list[CornerInfo]]:
+    """join_clamps: clamps at the implicit join corner (None = same count as the last corner)."""
     if not corners:
         raise ValueError("corner routing needs at least one corner")
     p_start, p_end = start.position, end.position
@@ -110,6 +112,11 @@ def corner_route(name: str, start: Port, end: Port, corners: list[CornerSpec], r
         j = last + hit[0] * heading
         infos.append(CornerInfo("join", j, heading, -d_end, 0.0, 0.0, implicit=True))
         verts.append(j)
+    # clamp settings per corner (the implicit join inherits width / offset from the last corner)
+    last_spec = corners[-1]
+    specs = list(corners) + [CornerSpec("join", infos[-1].vertex, None,
+                                        last_spec.clamps if join_clamps is None else join_clamps,
+                                        last_spec.clamp_width, last_spec.clamp_offset)] * (len(infos) - len(corners))
     verts.append(p_end)
     verts = np.asarray(verts)
 
@@ -126,8 +133,8 @@ def corner_route(name: str, start: Port, end: Port, corners: list[CornerSpec], r
         length = float(np.linalg.norm(verts[e + 1] - verts[e]))
         need = t_at[e] + t_at[e + 1] + (tangent_length if e == 0 else 0) + (tangent_length if e == len(verts) - 2 else 0)
         for side, idx in ((1, e), (-1, e + 1)):       # room for clamps outside the arcs
-            if 1 <= idx <= len(infos) and not infos[idx - 1].implicit:
-                cs = corners[idx - 1]
+            if 1 <= idx <= len(infos):
+                cs = specs[idx - 1]
                 if cs.clamps:
                     need += cs.clamp_offset + cs.clamp_width
         if length + 1e-9 < need:
@@ -178,9 +185,9 @@ def corner_route(name: str, start: Port, end: Port, corners: list[CornerSpec], r
     r.min_bend_radius_at_mm = float(arclen[i])
 
     # ---- arc positions and clamp centres
-    for ci, mid, cs in zip(infos, arc_mid_points, corners + [None] * len(infos)):
+    for ci, mid, cs in zip(infos, arc_mid_points, specs):
         ci.arc_mid_s = float(arclen[int(np.argmin(np.linalg.norm(centre_line - mid, axis=1)))])
-        if ci.implicit or cs is None or not cs.clamps:
+        if not cs.clamps:
             continue
         off = ci.tangent_len + cs.clamp_offset + cs.clamp_width / 2
         legs = [(ci.vertex - off * ci.heading_in, ci.heading_in), (ci.vertex + off * ci.heading_out, ci.heading_out)]

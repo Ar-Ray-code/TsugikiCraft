@@ -68,8 +68,10 @@ def _add_clamps(scene: trimesh.Scene, cfg: Config, bundle_info: dict) -> int:
     n = 0
     for rep in bundle_info["waypoints"]:
         w = by_id.get(rep["id"])
-        if w is None:                       # implicit join corner: no node, no clamp
-            continue
+        if w is None:                       # implicit join corner: inherits clamp settings from the last corner
+            w = cfg.cable.waypoints[-1].model_copy(update={
+                "id": rep["id"], "position_mm": tuple(rep["position_mm"]), "turn": None,
+                "clamps": len(rep.get("clamps", [])) if rep.get("clamps") is not None else 0})
         t = np.asarray(rep.get("direction") or rep["tangent"], float)
         frame = trimesh.geometry.align_vectors(np.array([0.0, 0.0, 1.0]), t)
         frame[:3, 3] = w.position_mm
@@ -127,7 +129,8 @@ def _route_bundle(cfg: Config, ports, obstacle_points):
     def route_fn(r):
         if corner_mode:
             radius = max(c.corner_radius_mm or 0.0, r * 1.02)
-            route, infos = corner_route("bundle", ends.start, ends.end, corners, radius, c.tangent_length_mm)
+            route, infos = corner_route("bundle", ends.start, ends.end, corners, radius, c.tangent_length_mm,
+                                         join_clamps=c.join_clamps)
             chain_state.update(route=route, corners=infos, radius=radius)
             return route, {"stage": 0, "optimized": False, "log": [
                 f"corner routing: {len(infos)} corner(s) incl. joins, fillet R={radius:.2f} mm (no optimisation)"]}
