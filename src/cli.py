@@ -73,9 +73,12 @@ def _print_report(rep: dict) -> None:
 
 @app.command()
 def build(config: Path = typer.Option(..., "--config", "-c", exists=True, dir_okay=False, help="YAML config"),
-          strict: bool = typer.Option(False, help="exit with code 1 if any check fails")) -> None:
+          strict: bool = typer.Option(False, help="exit with code 1 if any check fails"),
+          hide_clamps: bool = typer.Option(False, "--hide-clamps", help="leave clamp rings out of assembly.glb")) -> None:
     """Route the cables, verify them and write output/assembly.glb + output/report.json."""
     cfg = load_config(config)
+    if hide_clamps:
+        cfg.output.show_clamps = False
     typer.echo(f"Routing {cfg.connectors[0].id} -> {cfg.connectors[1].id} ...")
     res = run_build(cfg)
     _print_report(res.report)
@@ -88,7 +91,8 @@ def build(config: Path = typer.Option(..., "--config", "-c", exists=True, dir_ok
 def render(config: Path = typer.Option(..., "--config", "-c", exists=True, dir_okay=False),
            rebuild: bool = typer.Option(False, help="always run build first"),
            output: Path | None = typer.Option(None, help="PNG path (default: <output.dir>/render.png)"),
-           samples: int | None = typer.Option(None, help="override render.samples")) -> None:
+           samples: int | None = typer.Option(None, help="override render.samples"),
+           hide_clamps: bool = typer.Option(False, "--hide-clamps", help="do not render clamp rings")) -> None:
     """Render output/assembly.glb headlessly with Blender (builds it first if missing)."""
     cfg = load_config(config)
     assembly = cfg.output.dir / "assembly.glb"
@@ -106,6 +110,8 @@ def render(config: Path = typer.Option(..., "--config", "-c", exists=True, dir_o
         "--samples", str(samples or r.samples), "--resolution", str(r.resolution[0]), str(r.resolution[1]),
         "--engine", r.engine, "--device", r.device, "--background-color", r.background,
     ]
+    if hide_clamps or not cfg.output.show_clamps:
+        cmd += ["--hide-prefix", "clamp/"]
     typer.echo("$ " + " ".join(cmd))
     proc = subprocess.run(cmd)
     if proc.returncode != 0 or not png.exists():

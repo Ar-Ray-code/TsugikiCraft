@@ -106,7 +106,10 @@ class Waypoint(_Strict):
         None, description="heading at this point = previous heading (start pull-out direction or previous "
                           "waypoint) rotated about a world axis; the travel sign is fixed")
     hold_length_mm: float = Field(0.0, ge=0, description="straight length held through the point (clamp width)")
-    clamp: bool = Field(True, description="add a clamp ring to the assembly for visualisation")
+    clamps: Literal[0, 1, 2] = Field(
+        1, description="clamp rings at this point (visual only, never collision-checked): 1 = centred, "
+                       "2 = one at each end of the straight hold (needs hold_length_mm >= 2 x clamp_width_mm)")
+    clamp_width_mm: float = Field(4.0, gt=0)
 
     @model_validator(mode="after")
     def _check(self) -> "Waypoint":
@@ -116,6 +119,9 @@ class Waypoint(_Strict):
             raise ValueError(f"waypoint {self.id}: use either direction or turn, not both")
         if self.hold_length_mm > 0 and self.direction is None and self.turn is None:
             raise ValueError(f"waypoint {self.id}: hold_length_mm requires a direction or turn")
+        if self.clamps == 2 and self.hold_length_mm < 2 * self.clamp_width_mm:
+            raise ValueError(f"waypoint {self.id}: clamps: 2 needs hold_length_mm >= 2 x clamp_width_mm "
+                             f"({2 * self.clamp_width_mm} mm)")
         return self
 
 
@@ -136,6 +142,10 @@ class Cable(_Strict):
     colors: CableColors = CableColors()
     bundle: Bundle = Bundle()
     waypoints: list[Waypoint] = Field([], description="fixed routing points, in order from the first connector")
+    corner_style: Literal["spline", "fillet"] = Field(
+        "spline", description="waypoint routing: 'fillet' makes every gap between two known headings an exact "
+                              "straight -> arc -> straight (falls back to spline where that is impossible)")
+    corner_radius_mm: float | None = Field(None, gt=0, description="fillet radius (default: bundle bend limit x 1.02)")
     optimize: bool = True
 
 
@@ -150,6 +160,8 @@ class Render(_Strict):
 
 class Output(_Strict):
     dir: Path = Path("output")
+    show_clamps: bool = Field(True, description="include clamp rings in assembly.glb / render "
+                                                "(CLI: --hide-clamps overrides)")
 
 
 class Config(_Strict):

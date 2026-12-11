@@ -1,9 +1,12 @@
-# Example 003: 002 (bundled red/black pair) routed like panel wiring through four fixed clamps.
+# Example 003: 002 (bundled red/black pair) routed like panel wiring through four fixed points.
 # At every clamp the cable heading turns 90 deg about one world axis (x, y or z):
-#   xt60_a pull-out +Z -> clamp_1 +X (y+90) -> clamp_2 +Y (z+90) -> clamp_3 -Z (x-90)
-#   -> clamp_4 -X (y+90) -> xt60_b (45 deg approach into the rotated connector)
-# Each clamp holds the bundle straight over its 8 mm width. The route may be much longer than
-# the direct connection.
+#   xt60_a pull-out +Z -> fix_1 +X (y+90) -> fix_2 +Y (z+90) -> fix_3 -Z (x-90)
+#   -> fix_4 -X (y+90) -> xt60_b (45 deg approach into the rotated connector)
+# Every fixed point uses TWO clamps, one at each end of a 30 mm straight hold, so the harness is
+# forced straight through the point. corner_style: fillet makes every run between two fixed
+# headings an exact straight line -> circular arc (bend-radius limit) -> straight line. Clamps are visual only (never collision-checked); hide them
+# with output.show_clamps: false or --hide-clamps. The route may be much longer than the direct
+# connection.
 # Paths are relative to this file. All lengths in mm, world frame is Z-up / right-handed.
 # rotation_deg = extrinsic X, Y, Z Euler angles (degrees) applied in that order.
 connectors:
@@ -26,22 +29,32 @@ cable:
     pos: "#D92323"            # red
     neg: "#222222"            # black
   waypoints:                  # in order from xt60_a; constrain the bundle centreline
-    - id: clamp_1
+    - id: fix_1
       position_mm: [70.0, 0.0, 150.0]
       turn: {axis: y, deg: 90}    # heading = previous heading (+Z) rotated about y -> +X
-      hold_length_mm: 8.0         # clamp width: held straight over this length
-    - id: clamp_2
+      hold_length_mm: 30.0        # straight hold through the point
+      clamps: 2                   # one clamp at each end of the hold
+      clamp_width_mm: 5.0
+    - id: fix_2
       position_mm: [260.0, 50.0, 150.0]
       turn: {axis: z, deg: 90}    # +X -> +Y
-      hold_length_mm: 8.0
-    - id: clamp_3
-      position_mm: [260.0, 120.0, 100.0]
+      hold_length_mm: 30.0        # straight hold through the point
+      clamps: 2                   # one clamp at each end of the hold
+      clamp_width_mm: 5.0
+    - id: fix_3
+      position_mm: [260.0, 110.0, 85.0]
       turn: {axis: x, deg: -90}   # +Y -> -Z
-      hold_length_mm: 8.0
-    - id: clamp_4
-      position_mm: [200.0, 120.0, 40.0]
+      hold_length_mm: 30.0        # straight hold through the point
+      clamps: 2                   # one clamp at each end of the hold
+      clamp_width_mm: 5.0
+    - id: fix_4
+      position_mm: [200.0, 110.0, 40.0]
       turn: {axis: y, deg: 90}    # -Z -> -X
-      hold_length_mm: 8.0
+      hold_length_mm: 30.0        # straight hold through the point
+      clamps: 2                   # one clamp at each end of the hold
+      clamp_width_mm: 5.0
+  corner_style: fillet        # gaps between fixed headings: exact straight -> arc -> straight
+  # corner_radius_mm: 30.0    # default: bundle bend limit x 1.02
   bundle:
     enabled: true
     # outer_diameter_mm: 11.7   # default: pin pitch (7.2) + wire OD (4.5)
@@ -63,3 +76,4 @@ render:
 
 output:
   dir: output                 # relative to this recipe file
+  show_clamps: true           # false (or --hide-clamps) leaves the clamp rings out

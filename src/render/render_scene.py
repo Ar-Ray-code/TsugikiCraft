@@ -32,6 +32,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--view", type=float, nargs=2, default=(38.0, 24.0), metavar=("AZIMUTH", "ELEVATION"),
                    help="camera azimuth/elevation in degrees")
     p.add_argument("--no-floor", action="store_true")
+    p.add_argument("--hide-prefix", action="append", default=[],
+                   help="hide objects whose name starts with this prefix (e.g. clamp/); repeatable")
     return p.parse_args(argv)
 
 
@@ -45,10 +47,18 @@ def hex_color(h: str) -> tuple[float, float, float]:
 
 
 # ---------------------------------------------------------------- scene
-def import_scene(path: str) -> list[bpy.types.Object]:
+def import_scene(path: str, hide_prefixes: list[str] = ()) -> list[bpy.types.Object]:
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.ops.import_scene.gltf(filepath=os.path.abspath(path))
-    meshes = [o for o in bpy.context.scene.objects if o.type == "MESH"]
+    meshes = []
+    for o in bpy.context.scene.objects:
+        if o.type != "MESH":
+            continue
+        if any(o.name.startswith(pfx) for pfx in hide_prefixes):
+            o.hide_render = True
+            o.hide_viewport = True
+            continue
+        meshes.append(o)
     if not meshes:
         raise SystemExit(f"no mesh objects in {path}")
     for o in meshes:  # smooth cables, keep connector hard edges via auto-smooth-ish angle
@@ -257,7 +267,7 @@ def configure(args: argparse.Namespace) -> str:
 
 def main() -> None:
     args = parse_args()
-    meshes = import_scene(args.input)
+    meshes = import_scene(args.input, args.hide_prefix)
     lo, hi = world_bbox(meshes)
     bg = hex_color(args.background_color)
     setup_world(bg)

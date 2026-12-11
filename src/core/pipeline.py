@@ -50,24 +50,35 @@ WAYPOINT_TOL_MM = 0.05
 WAYPOINT_ANGLE_TOL_DEG = 1.0
 
 
-def _add_clamps(scene: trimesh.Scene, cfg: Config, bundle_info: dict) -> None:
-    """Visual clamp rings (not collision-checked) and frame nodes at each waypoint."""
+def _add_clamps(scene: trimesh.Scene, cfg: Config, bundle_info: dict) -> int:
+    """Waypoint frame nodes and clamp rings. Clamps are visual only: they are added after routing
+    and verification, and are never part of the optimiser or the FCL checks."""
     from .mesh_builder import color_mesh as _color
     r_in = bundle_info["outer_diameter_mm"] / 2 + 0.4
+    n = 0
     for w, rep in zip(cfg.cable.waypoints, bundle_info["waypoints"]):
         t = np.asarray(rep["tangent"], float)
-        z = np.array([0.0, 0.0, 1.0])
         frame = np.eye(4)
-        frame[:3, :3] = trimesh.geometry.align_vectors(z, t)[:3, :3]
+        frame[:3, :3] = trimesh.geometry.align_vectors(np.array([0.0, 0.0, 1.0]), t)[:3, :3]
         frame[:3, 3] = w.position_mm
         # same node convention as ports: local +Z (Blender) == cable tangent
         scene.graph.update(frame_to=f"waypoint/{w.id}", frame_from=scene.graph.base_frame, matrix=frame @ YUP_TO_ZUP)
-        if not w.clamp:
+        if not cfg.output.show_clamps or w.clamps == 0:
             continue
-        ring = trimesh.creation.annulus(r_min=r_in, r_max=r_in + 1.6, height=max(w.hold_length_mm, 4.0), sections=48)
-        ring.apply_transform(frame)
-        scene.add_geometry(_color(ring, "#9AA0A6", f"clamp_{w.id}", roughness=0.35),
-                           node_name=f"clamp/{w.id}", geom_name=f"clamp/{w.id}")
+        if w.clamps == 1:
+            offsets = {"": 0.0}
+        else:
+            e = w.hold_length_mm / 2 - w.clamp_width_mm / 2
+            offsets = {"_a": -e, "_b": e}
+        for suffix, off in offsets.items():
+            ring = trimesh.creation.annulus(r_min=r_in, r_max=r_in + 1.6, height=w.clamp_width_mm, sections=48)
+            m = frame.copy()
+            m[:3, 3] = np.asarray(w.position_mm, float) + off * t
+            ring.apply_transform(m)
+            name = f"clamp/{w.id}{suffix}"
+            scene.add_geometry(_color(ring, "#9AA0A6", f"clamp_{w.id}{suffix}", roughness=0.35), node_name=name, geom_name=name)
+            n += 1
+    return n
 
 
 def resolve_pair_clearance(cfg: Config, ports) -> tuple[float, str]:
@@ -99,7 +110,9 @@ def _route_bundle(cfg: Config, ports, obstacle_points):
         if not wps:
             (route,), info = route_cables(make_problem(r), optimize_path=c.optimize)
             return route, info
-        prob = ChainProblem(ends.start, ends.end, wps, c.tangent_length_mm, od, r, c.min_clearance_mm, obstacle_points)
+        prob = ChainProblem(ends.start, ends.end, wps, c.tangent_length_mm, od, r, c.min_clearance_mm, obstacle_points,
+                            corner_style=c.corner_style,
+                            corner_radius=None if c.corner_radius_mm is None else max(c.corner_radius_mm, r))
         res = ChainRouter(prob).solve(c.optimize)
         route = chain_route("bundle", prob, res)
         chain_state.update(problem=prob, result=res, route=route)
@@ -177,7 +190,7 @@ def build(cfg: Config) -> BuildResult:
     port_frames = {f"{cid}/{p.name}": p.frame for cid, pp in zip([x.id for x in cfg.connectors], ports) for p in pp.values()}
     scene = build_assembly(placed, cable_meshes, port_frames, obstacles)
     if bundle_info and bundle_info.get("waypoints"):
-        _add_clamps(scene, cfg, bundle_info)
+        bundle_info["clamps_in_assembly"] = _add_clamps(scene, cfg, bundle_info)
     out_dir = cfg.output.dir
     out_dir.mkdir(parents=True, exist_ok=True)
     assembly_path = out_dir / "assembly.glb"
@@ -201,6 +214,7 @@ def build(cfg: Config) -> BuildResult:
             bad = [w for w in wps if w["position_error_mm"] > WAYPOINT_TOL_MM
                    or w.get("direction_error_deg", 0.0) > WAYPOINT_ANGLE_TOL_DEG]
             report["summary"]["waypoints_ok"] = not bad
+            report["check_rules"]["clamps"] = "visual only: excluded from routing and from all collision checks"
             report["check_rules"]["waypoints"] = (f"centreline within {WAYPOINT_TOL_MM} mm of each waypoint, "
                                                   f"axis within {WAYPOINT_ANGLE_TOL_DEG} deg where a direction is fixed")
             for w in bad:

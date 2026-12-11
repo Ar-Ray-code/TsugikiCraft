@@ -169,3 +169,17 @@ def test_turn_validation():
     free = {"id": "free", "position_mm": (0, 0, 50)}
     with pytest.raises(ValidationError, match="previous heading"):
         Config.model_validate({**cfg, "cable": {**cfg["cable"], "waypoints": [free, cfg["cable"]["waypoints"][0]]}})
+
+
+def test_fillet_segment_is_straight_arc_straight():
+    from src.core.waypoints import fillet_segment
+
+    seg = fillet_segment(np.array([0.0, 0, 0]), np.array([1.0, 0, 0]), np.array([100.0, 60, 0]), np.array([0.0, 1, 0]), 30.0)
+    assert seg is not None and seg.turn_deg == pytest.approx(90)
+    assert seg.length == pytest.approx(70 + 30 + np.pi / 2 * 30, rel=1e-9)   # 70 straight + arc + 30 straight
+    assert np.allclose(seg.points[0], [0, 0, 0]) and np.allclose(seg.points[-1], [100, 60, 0])
+    assert np.allclose(seg.points[seg.kappa == 0][:, 1][seg.points[seg.kappa == 0][:, 0] < 70], 0)  # first run on y=0
+    assert seg.kappa.max() == pytest.approx(1 / 30)
+    # not enough room for the radius / not coplanar -> None (spline fallback)
+    assert fillet_segment(np.zeros(3), np.array([1.0, 0, 0]), np.array([20.0, 20, 0]), np.array([0.0, 1, 0]), 30.0) is None
+    assert fillet_segment(np.zeros(3), np.array([1.0, 0, 0]), np.array([100.0, 60, 10]), np.array([0.0, 1, 0]), 30.0) is None

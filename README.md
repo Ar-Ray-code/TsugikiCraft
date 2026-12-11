@@ -62,7 +62,7 @@ Other commands and options:
 | --- | --- |
 | [`examples/001`](examples/001/recipe.yaml) | XT60 male → XT60 female, 12 AWG red/black wires routed **separately** |
 | [`examples/002`](examples/002/recipe.yaml) | Same harness with the pair routed as **one bundled cable** |
-| [`examples/003`](examples/003/recipe.yaml) | 002 routed like panel wiring through **four fixed clamps**; at every clamp the heading turns **90°** about the x, y or z axis |
+| [`examples/003`](examples/003/recipe.yaml) | 002 routed like panel wiring through **four fixed points**. The heading turns **90°** about the x, y or z axis at each point. Each point has **two clamps**, and the runs between points are exact straight lines with radius corners (`corner_style: fillet`) |
 
 Relative paths in a recipe (`model`, `output.dir`) are resolved against the recipe file's directory, so every example writes to its own `output/` folder. Generated files (`assets/*.glb`, `output/`) are not tracked.
 
@@ -100,14 +100,17 @@ cable:
       position_mm: [0, 0, 85]
       turn: {axis: y, deg: 90}    # heading = previous heading rotated about a world axis
       # direction: [0, 0, 1]      # ...or an explicit axis (sign automatic); omit both for a free tangent
-      hold_length_mm: 8           # optional straight hold (clamp width), needs turn or direction
-      # clamp: true               # add a clamp ring to the assembly
+      hold_length_mm: 30          # optional straight hold through the point, needs turn or direction
+      clamps: 2                   # 0 | 1 (centred) | 2 (one at each end of the hold); visual only
+      clamp_width_mm: 5
+  corner_style: fillet            # spline (default) | fillet: straight -> arc -> straight between headings
+  # corner_radius_mm: 30          # fillet radius (default: bundle bend limit x 1.02)
   optimize: true
 
 obstacles: []                     # enclosures etc. (.stl/.obj in mm Z-up, .glb/.gltf in m Y-up)
 
 render: {resolution: [1280, 720], samples: 64, engine: CYCLES, device: AUTO, background: "#E9ECEF"}
-output: {dir: output}
+output: {dir: output, show_clamps: true}   # show_clamps: false (or --hide-clamps) leaves clamps out
 ```
 
 ## Conventions
@@ -166,7 +169,13 @@ A downloaded XT60 model (e.g. from GrabCAD) can replace the generated one if it 
   * the arc length at which the cable passes it
   * the heading change from the previous point
 * Leave enough room for every turn. Each leg of a 90° corner must be at least the bundle bend radius plus half of both clamp widths, otherwise the bend-radius check fails.
-* The assembly gets `waypoint/<id>` frame nodes and grey `clamp/<id>` rings. The rings are for visualisation only and are not collision-checked.
+* `corner_style: fillet` makes every gap between two known headings exact: a straight line, a circular arc at the bend-radius limit, then another straight line. Such a gap has no optimisation and wire-like straight runs. It falls back to the spline when the two heading lines are not coplanar, do not meet, or leave no room for the radius. Gaps next to free tangents are always splines.
+* **Clamps**:
+  * `clamps: 1` puts a ring at the point.
+  * `clamps: 2` puts one ring at each end of the `hold_length_mm` straight section, which keeps the harness straight through the point.
+  * Clamps are **visual only**: they are added after routing and verification, and never take part in the optimiser or in the FCL checks.
+  * To hide them, set `output.show_clamps: false` or use `build --hide-clamps` (not written to `assembly.glb`). `render --hide-clamps` keeps them in the GLB but does not render them.
+* The assembly gets a `waypoint/<id>` frame node per point and grey `clamp/<id>[_a|_b]` rings.
 
 Waypoints currently constrain the bundle centreline, so they require `bundle.enabled: true`.
 
@@ -179,12 +188,13 @@ Waypoints currently constrain the bundle centreline, so they require `bundle.ena
 | bundle length / R_min | – | 327.2 mm / 26.7 mm (twist −80°) |
 | interference / clearance | none / OK | none / OK |
 
-Example 003 (four clamps, a 90° heading change at each):
+Example 003 (four fixed points with 2 clamps each, a 90° heading change at each point, fillet corners):
 
-* bundle 674.5 mm (about 2.1× the 327 mm of 002), R_min 26.8 mm
-* red 656.4 mm (R_min 23.3 mm), black 692.6 mm (R_min 28.4 mm)
-* every clamp met with 0.000 mm position error, 0.00° axis error and 90.0° heading change
+* bundle 737.9 mm (about 2.3× the 327 mm of 002), R_min 26.6 mm
+* red 719.8 mm (R_min 23.1 mm), black 756.0 mm (R_min 26.8 mm)
+* every point met with 0.000 mm position error, 0.00° axis error and 90.0° heading change
 * status OK
+* all 5 gaps are straight/arc/straight; a build takes about 2 s
 
 ## Remote builds (more CPU / GPU rendering)
 

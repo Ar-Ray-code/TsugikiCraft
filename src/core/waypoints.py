@@ -73,6 +73,8 @@ class ChainProblem:
     min_bend_radius: float
     min_clearance: float
     obstacle_points: np.ndarray | None = None
+    corner_style: str = "spline"          # "spline" | "fillet"
+    corner_radius: float | None = None    # fillet radius (default: min_bend_radius * 1.02)
 
 
 @dataclass
@@ -84,10 +86,65 @@ class _Node:
 
 
 @dataclass
+class FixedSegment:
+    """Exact straight -> arc -> straight segment (fillet corner)."""
+    points: np.ndarray        # dense polyline including both end nodes
+    kappa: np.ndarray         # curvature per point
+    length: float
+    radius: float
+    turn_deg: float
+
+
+@dataclass
 class ChainResult:
-    ctrls: list[np.ndarray]
+    ctrls: list[np.ndarray]                       # spline segments, in order
     nodes: list[_Node]
     info: dict = field(default_factory=dict)
+    fixed: dict[int, FixedSegment] = field(default_factory=dict)   # node index -> fillet segment
+
+
+def fillet_segment(p0: np.ndarray, t0: np.ndarray, p1: np.ndarray, t1: np.ndarray, radius: float,
+                   step_mm: float = 1.0) -> FixedSegment | None:
+    """Straight / circular arc / straight from (p0 heading t0) to (p1 heading t1).
+
+    Requires the two heading lines to be coplanar and to meet ahead of p0 and behind p1 with room
+    for the arc (tangent length R*tan(theta/2) on both sides). Returns None otherwise."""
+    t0, t1 = _unit(t0), _unit(t1)
+    d = p1 - p0
+    cos_t = float(np.clip(t0 @ t1, -1.0, 1.0))
+    theta = float(np.arccos(cos_t))
+    if theta < 1e-6:                                   # parallel: must be a straight line
+        if np.linalg.norm(np.cross(d, t0)) > 1e-6 or d @ t0 <= 0:
+            return None
+        n = max(2, int(np.ceil(np.linalg.norm(d) / step_mm)) + 1)
+        pts = p0 + np.linspace(0, 1, n)[:, None] * d
+        return FixedSegment(pts, np.zeros(n), float(np.linalg.norm(d)), float("inf"), 0.0)
+    if theta > np.pi - 1e-3:                           # U-turn: no single corner
+        return None
+    a = np.stack([t0, t1], axis=1)
+    (s, u), *_ = np.linalg.lstsq(a, d, rcond=None)
+    corner = p0 + s * t0
+    if np.linalg.norm(corner - (p1 - u * t1)) > 1e-6:  # not coplanar / lines do not meet
+        return None
+    tan_len = radius * np.tan(theta / 2)
+    if s < tan_len - 1e-9 or u < tan_len - 1e-9:
+        return None
+    pa, pb = corner - tan_len * t0, corner + tan_len * t1
+    n_in = _unit(t1 - cos_t * t0)
+    centre = pa + radius * n_in
+    phi = np.linspace(0, theta, max(8, int(np.ceil(radius * theta / step_mm)) + 1))
+    arc = centre - radius * np.cos(phi)[:, None] * n_in + radius * np.sin(phi)[:, None] * t0
+    l0, l1 = float(np.linalg.norm(pa - p0)), float(np.linalg.norm(p1 - pb))
+    n0 = max(1, int(np.ceil(l0 / step_mm)))
+    n1 = max(1, int(np.ceil(l1 / step_mm)))
+    s0 = p0 + np.linspace(0, 1, n0, endpoint=False)[:, None] * (pa - p0)
+    s1 = pb + np.linspace(0, 1, n1 + 1)[1:, None] * (p1 - pb)
+    pts = np.vstack([s0, arc, s1])
+    kap = np.concatenate([np.zeros(n0), np.full(len(arc), 1.0 / radius), np.zeros(n1)])
+    if l0 < 1e-9:
+        pts, kap = pts[1:], kap[1:]
+        pts[0] = p0
+    return FixedSegment(pts, kap, l0 + radius * theta + l1, radius, float(np.degrees(theta)))
 
 
 def _unit(v: np.ndarray) -> np.ndarray:
@@ -102,8 +159,18 @@ class ChainRouter:
         self.u = np.linspace(0, 1, SEG_SAMPLES)
         self.log: list[str] = []
         self.nodes = self._build_nodes()
-        # segments = consecutive node pairs that are not straight holds
-        self.segs = [i for i in range(len(self.nodes) - 1) if not self.nodes[i].hold_to_next]
+        # segments = consecutive node pairs that are not straight holds; fillet corners are fixed
+        self.fixed: dict[int, FixedSegment] = {}
+        if p.corner_style == "fillet":
+            r = p.corner_radius or p.min_bend_radius * 1.02
+            for i in range(len(self.nodes) - 1):
+                n0, n1 = self.nodes[i], self.nodes[i + 1]
+                if n0.hold_to_next or n0.tangent is None or n1.tangent is None:
+                    continue
+                seg = fillet_segment(n0.point, n0.tangent, n1.point, n1.tangent, r)
+                if seg is not None:
+                    self.fixed[i] = seg
+        self.segs = [i for i in range(len(self.nodes) - 1) if not self.nodes[i].hold_to_next and i not in self.fixed]
         self.free_nodes = [i for i, n in enumerate(self.nodes) if n.tangent is None]
 
     # ------------------------------------------------------------------ topology
@@ -201,11 +268,18 @@ class ChainRouter:
         n_h = 2 * len(self.segs)
         lo, hi = np.log(1.0), np.log(500.0)
         bounds1 = [(lo, hi)] * n_h + [(-1.0, 1.0)] * (3 * len(self.free_nodes))
-        info = {"stage": 0, "optimized": False, "segments": len(self.segs), "free_tangents": len(self.free_nodes)}
+        info = {"stage": 0, "optimized": False, "segments": len(self.segs), "free_tangents": len(self.free_nodes),
+                "fillet_segments": len(self.fixed), "corner_style": self.p.corner_style}
+        if self.fixed:
+            self.log.append(f"fillet corners: {len(self.fixed)} segment(s) fixed as straight/arc/straight "
+                            f"(R={next(iter(self.fixed.values())).radius:.2f} mm), {len(self.segs)} spline segment(s)")
+        if len(x0) == 0:                    # everything fixed: nothing to optimise
+            info.update(penalties={"length": 0.0, "bend": 0.0, "cable_obstacle": 0.0}, log=self.log)
+            return ChainResult([], self.nodes, info, self.fixed)
         if not optimize_path:
             ctrls = self.ctrls_stage1(x0)
             info["penalties"] = self.penalties(ctrls, margin=0.0)
-            return ChainResult(ctrls, self.nodes, info)
+            return ChainResult(ctrls, self.nodes, info, self.fixed)
         res1 = optimize.minimize(lambda x: self.cost(self.ctrls_stage1(x)), x0, method="L-BFGS-B",
                                  bounds=bounds1, options={"maxiter": 400})
         c1 = self.ctrls_stage1(res1.x)
@@ -229,7 +303,7 @@ class ChainRouter:
         else:
             ctrls, info["stage"] = c2, 2
         info.update(optimized=True, penalties=self.penalties(ctrls), log=self.log)
-        return ChainResult(ctrls, self.nodes, info)
+        return ChainResult(ctrls, self.nodes, info, self.fixed)
 
 
 def chain_route(name: str, p: ChainProblem, res: ChainResult, n_total: int = CHECK_SAMPLES * 2,
@@ -241,7 +315,7 @@ def chain_route(name: str, p: ChainProblem, res: ChainResult, n_total: int = CHE
     spline_len = hold_len = 0.0
     seg_iter = iter(res.ctrls)
     seg_lengths = [arc_length(make_spline(c)) for c in res.ctrls]
-    total = max(sum(seg_lengths), 1e-6)
+    total = max(sum(seg_lengths), 1e-6) if seg_lengths else 1.0
     seg_len_iter = iter(seg_lengths)
     for i in range(len(nodes) - 1):
         if nodes[i].hold_to_next:
@@ -250,6 +324,11 @@ def chain_route(name: str, p: ChainProblem, res: ChainResult, n_total: int = CHE
             pieces.append(a + (b - a) * s)
             kappa_all.append(np.zeros(len(s)))
             hold_len += float(np.linalg.norm(b - a))
+        elif i in res.fixed:
+            f = res.fixed[i]
+            pieces.append(f.points[:-1])
+            kappa_all.append(f.kappa[:-1])
+            hold_len += f.length
         else:
             ctrl = next(seg_iter)
             L = next(seg_len_iter)
@@ -271,7 +350,8 @@ def chain_route(name: str, p: ChainProblem, res: ChainResult, n_total: int = CHE
     centre = np.vstack([a0 + (a1 - a0) * s0, mid, b0 + (b1 - b0) * s1])
     root = np.concatenate([np.ones(n_straight, bool), np.zeros(len(mid), bool), np.ones(n_straight, bool)])
 
-    r = CableRoute(name=name, start=p.start, end=p.end, ctrl=np.vstack(res.ctrls), tangent_length=p.tangent_length)
+    ctrl = np.vstack(res.ctrls) if res.ctrls else np.zeros((0, 3))
+    r = CableRoute(name=name, start=p.start, end=p.end, ctrl=ctrl, tangent_length=p.tangent_length)
     r.centerline = centre
     r.root_mask = root
     seg = np.linalg.norm(np.diff(centre, axis=0), axis=1)
