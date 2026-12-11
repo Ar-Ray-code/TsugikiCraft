@@ -1,0 +1,180 @@
+# TsugikiCraft
+
+TsugikiCraft is a CLI-only 3D cable routing tool. It routes cables between two arbitrarily placed connectors (`.glb`) and, in one run:
+
+* honours the minimum bend radius and clearance
+* measures the cable lengths
+* checks interference with FCL
+* exports a glTF assembly and a JSON report
+* renders an image headlessly with Blender
+
+The MVP targets a red (+) / black (−) wire pair between two **XT60** connectors.
+
+The pair can be routed **separately** (two independent wires) or **bundled**. In bundle mode the pair is treated as one abstract cable: a single bundle centreline is routed and the wires follow it at the connector pin pitch.
+
+## Requirements
+
+* Python 3.11+ and [uv](https://docs.astral.sh/uv/)
+* Blender 4.x / 5.x (tested with 5.2 LTS). It is only needed for generating the connector assets and for rendering.
+  * Blender lookup order:
+    1. `render.blender` in the recipe
+    2. `$BLENDER`
+    3. `blender` on `PATH`
+    4. `~/opt/blender-*/blender`
+
+```bash
+uv sync
+```
+
+## Quick start
+
+```bash
+# 1. generate the XT60 connector models (assets/xt60_male.glb, assets/xt60_female.glb)
+blender --background --python src/assets_gen/generate_xt60.py
+
+# 2. route + verify -> examples/001/output/assembly.glb, report.json
+uv run python -m src.cli build  --config examples/001/recipe.yaml
+
+# 3. render -> examples/001/output/render.png (runs build first if the output is missing/stale)
+uv run python -m src.cli render --config examples/001/recipe.yaml
+
+# bundled variant of the same harness
+uv run python -m src.cli build  --config examples/002/recipe.yaml
+```
+
+The renderer can also be called directly:
+
+```bash
+blender --background --python src/render/render_scene.py -- \
+  --input examples/001/output/assembly.glb --output examples/001/output/render.png --samples 64
+```
+
+Other commands and options:
+
+* `build --strict`: exit code 1 when any check fails
+* `render --rebuild --samples N --output PATH`
+* `assets`: runs the Blender generator
+* `uv run pytest`: unit tests
+
+## Examples (recipes)
+
+| Recipe | Description |
+| --- | --- |
+| [`examples/001`](examples/001/recipe.yaml) | XT60 male → XT60 female, 12 AWG red/black wires routed **separately** |
+| [`examples/002`](examples/002/recipe.yaml) | Same harness with the pair routed as **one bundled cable** |
+
+Relative paths in a recipe (`model`, `output.dir`) are resolved against the recipe file's directory, so every example writes to its own `output/` folder. Generated files (`assets/*.glb`, `output/`) are not tracked.
+
+## Recipe format
+
+```yaml
+connectors:                       # exactly two
+  - id: xt60_a
+    model: ../../assets/xt60_male.glb
+    position_mm: [0, 0, 0]
+    rotation_deg: [0, 0, 0]       # extrinsic X, Y, Z Euler angles
+    # pos_port: port_pos  neg_port: port_neg  unit_scale: 1000  up_axis: auto
+  - id: xt60_b
+    model: ../../assets/xt60_female.glb
+    position_mm: [120, 60, 40]
+    rotation_deg: [0, 90, 45]
+
+cable:
+  wire_awg: 12
+  outer_diameter_mm: 4.5
+  min_bend_radius_mm: 22.5
+  min_clearance_mm: 3.0
+  tangent_length_mm: 30.0         # straight section kept at each connector root
+  root_allowance_mm: 2.0          # excluded from the connector interference check (solder joint)
+  # pair_clearance_mm: 3.0        # default: min(min_clearance, gap given by the pin pitch)
+  colors: {pos: "#D92323", neg: "#222222"}
+  bundle:
+    enabled: false                # true -> route the pair as one cable
+    # outer_diameter_mm: 11.7     # default: pin pitch + wire OD
+    # min_bend_radius_mm: 26.1    # default: wire limit + pitch/2
+    render_as: wires              # wires | single (one sheath tube)
+    color: "#2B2B2B"              # sheath colour (render_as: single)
+  optimize: true
+
+obstacles: []                     # enclosures etc. (.stl/.obj in mm Z-up, .glb/.gltf in m Y-up)
+
+render: {resolution: [1280, 720], samples: 64, engine: CYCLES, device: AUTO, background: "#E9ECEF"}
+output: {dir: output}
+```
+
+## Conventions
+
+| Item | Convention |
+| --- | --- |
+| World frame | Right-handed, **Z-up, millimetres** (CAD / Blender) |
+| Model files | glTF files are standard glTF 2.0 (Y-up, metres) and are converted on load. STL/OBJ are assumed to be mm and Z-up; override with `unit_scale` / `up_axis` |
+| Ports | Empty nodes `port_pos` / `port_neg`. Their **local +Z (Blender) is the cable pull-out direction**; after glTF export this is the node's local +Y. glTF extras: `{"port": "pos", "cable_direction": "+Z"}` |
+| XT60 model | Mating face toward −Z, cable side toward +Z, pins along X (pitch 7.2 mm), D-cut chamfers on +Y. Body 15.5 × 8.1 × 16.0 mm |
+
+A downloaded XT60 model (e.g. from GrabCAD) can replace the generated one if it has the same two port nodes.
+
+## How it works
+
+1. **Ports**: `trimesh` reads the glTF scene graph. The recipe placement and the Y-up → Z-up conversion give the world-space port frames.
+2. **Path**: each centreline is `port → straight (tangent_length) → clamped cubic B-spline → straight → port`. The first and last control legs follow the pull-out vectors, so the path is tangent-continuous.
+   * Stage 1: a cubic Bezier. `scipy.optimize` (L-BFGS-B) tunes the two handle lengths.
+   * Stage 2: exact knot insertion gives a 6-point B-spline. The interior control points are also freed. This stage is started from the stage-1 optimum and from the initial guess, and the best feasible result is kept.
+   * The objective is length plus penalties for bend radius below the limit, cable–cable distance and cable–connector/obstacle distance (with a safety margin).
+3. **Bend radius**: κ = |r′×r″| / |r′|³ on 400 samples; R_min = 1 / max κ.
+4. **Length**: arc length via `scipy.integrate.quad` over each knot span, plus the straight roots.
+5. **Mesh**: a circular section (shapely) is swept along rotation-minimising frames into a watertight tube. Colours are sRGB hex values converted to linear glTF factors.
+6. **Verification** (FCL via `trimesh.collision`):
+   * Interference: checked on the full cable except `root_allowance_mm` at each port.
+   * Clearance: checked outside the straight roots.
+   * +/− pair clearance: defaults to `min(min_clearance, pitch gap)`. For XT60 the pitch gap is 7.2 − 4.5 = 2.70 mm, so the roots cannot reach 3.0 mm. This rule is written to the report.
+7. **Report** (`report.json`) contains:
+   * lengths and minimum bend radius (with its position along the cable)
+   * per-pair interference, distance and clearance
+   * the optimiser log
+   * warnings
+
+### Bundle mode
+
+* The bundle "port" is the midpoint of the two wire ports, pointing along the mean pull-out direction.
+* One centreline is routed. By default the envelope diameter is pitch + OD and the bend limit is wire limit + pitch/2.
+* Each wire is placed at its pin offset in rotation-minimising frames. The twist between the two connector orientations is spread over the free section, so the roots stay straight and the wires keep a constant pitch.
+* If the twist makes a wire bend tighter than `min_bend_radius_mm`, the bundle is re-routed with a stricter radius.
+* The report adds a `bundle` section: length, bend radius, twist and envelope. The bundle envelope is also checked against the connectors.
+* `render_as: single` exports one sheath tube instead of two wires.
+
+### Example results
+
+| | 001 separate | 002 bundle |
+| --- | --- | --- |
+| red (+) length / R_min | 313.1 mm / 23.0 mm | 317.4 mm / 24.4 mm |
+| black (−) length / R_min | 317.0 mm / 23.0 mm | 337.0 mm / 28.2 mm |
+| bundle length / R_min | – | 327.2 mm / 26.7 mm (twist −80°) |
+| interference / clearance | none / OK | none / OK |
+
+## Obstacles
+
+`obstacles` (for example an enclosure exported from a CAD tool) are used in three places:
+
+* in the optimiser penalty, as surface samples
+* in the FCL checks
+* in `assembly.glb`
+
+Limitation: the optimiser keeps cables away from obstacle **surfaces**. A path that starts fully inside a closed volume is not pushed out by the penalty, but FCL still reports the interference.
+
+## Layout
+
+```text
+src/
+  assets_gen/generate_xt60.py   Blender: XT60 modelling + GLB export (port empties)
+  core/schema.py                Pydantic recipe schema
+  core/geometry.py              model loading, unit/axis conventions, port frames
+  core/router.py                path generation, optimisation, curvature, length
+  core/bundle.py                bundle mode (one abstract cable -> wires)
+  core/mesh_builder.py          tube sweep, materials, glTF assembly
+  core/collision.py             FCL interference / clearance
+  core/pipeline.py              build: recipe -> assembly.glb + report.json
+  render/render_scene.py        Blender: auto framing, 3-point light, GPU/CPU Cycles
+  cli.py                        Typer CLI (build / render / assets)
+examples/00N/recipe.yaml        recipes
+tests/                          pytest
+```

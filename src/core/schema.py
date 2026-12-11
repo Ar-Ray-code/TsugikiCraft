@@ -1,0 +1,155 @@
+"""Pydantic schema of the declarative routing configuration (YAML)."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+Vec3 = tuple[float, float, float]
+_HEX = re.compile(r"^#[0-9A-Fa-f]{6}$")
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class PlacedModel(_Strict):
+    """A 3D model placed in the world (Z-up, mm)."""
+
+    id: str = Field(pattern=r"^[A-Za-z0-9_\-]+$")
+    model: Path
+    position_mm: Vec3 = (0.0, 0.0, 0.0)
+    rotation_deg: Vec3 = Field((0.0, 0.0, 0.0), description="extrinsic XYZ Euler angles in degrees")
+    unit_scale: float | None = Field(
+        None, gt=0, description="model units -> mm. Default: 1000 for .glb/.gltf (metres), 1 for .stl/.obj (mm)"
+    )
+    up_axis: Literal["auto", "y", "z"] = Field(
+        "auto", description="'y' converts a Y-up model (glTF) to the Z-up world. auto: y for glTF, z otherwise"
+    )
+
+    def resolved_scale(self) -> float:
+        if self.unit_scale is not None:
+            return self.unit_scale
+        return 1000.0 if self.model.suffix.lower() in (".glb", ".gltf") else 1.0
+
+    def resolved_up(self) -> str:
+        if self.up_axis != "auto":
+            return self.up_axis
+        return "y" if self.model.suffix.lower() in (".glb", ".gltf") else "z"
+
+
+class Connector(PlacedModel):
+    pos_port: str = "port_pos"
+    neg_port: str = "port_neg"
+
+
+class Obstacle(PlacedModel):
+    """Enclosure or other geometry that the cables must avoid (future SolidCraft integration)."""
+
+
+class CableColors(_Strict):
+    pos: str = "#D92323"
+    neg: str = "#222222"
+
+    @field_validator("pos", "neg")
+    @classmethod
+    def _hex(cls, v: str) -> str:
+        if not _HEX.match(v):
+            raise ValueError(f"color must be #RRGGBB, got {v!r}")
+        return v
+
+
+class Bundle(_Strict):
+    """Treat the +/- pair as one abstract cable (e.g. a flat twin / sheathed pair).
+
+    One centreline is routed for the bundle; the individual wires follow it at their pin offsets
+    (with the twist between both connector orientations spread over the free section)."""
+
+    enabled: bool = False
+    outer_diameter_mm: float | None = Field(
+        None, gt=0, description="envelope diameter used for routing/clearance. Default: pin pitch + wire OD")
+    min_bend_radius_mm: float | None = Field(
+        None, gt=0, description="bend radius limit of the bundle centreline. Default: wire limit + pitch/2 "
+                                "(keeps the inner wire above min_bend_radius_mm)")
+    render_as: Literal["wires", "single"] = Field(
+        "wires", description="wires: two coloured wires along the bundle; single: one sheath tube")
+    color: str = "#2B2B2B"
+
+    @field_validator("color")
+    @classmethod
+    def _hex(cls, v: str) -> str:
+        if not _HEX.match(v):
+            raise ValueError(f"color must be #RRGGBB, got {v!r}")
+        return v
+
+
+class Cable(_Strict):
+    wire_awg: int = Field(12, ge=0, le=40)
+    outer_diameter_mm: float = Field(gt=0)
+    min_bend_radius_mm: float = Field(gt=0)
+    min_clearance_mm: float = Field(0.0, ge=0)
+    tangent_length_mm: float = Field(gt=0)
+    root_allowance_mm: float = Field(
+        2.0, ge=0, description="cable length at each port excluded from the connector interference check"
+    )
+    pair_clearance_mm: float | None = Field(
+        None, ge=0,
+        description="required gap between the + and - wires of the pair. Default: min(min_clearance_mm, "
+                    "gap given by the connector pin pitch), because the pitch fixes the gap at the roots",
+    )
+    colors: CableColors = CableColors()
+    bundle: Bundle = Bundle()
+    optimize: bool = True
+
+
+class Render(_Strict):
+    resolution: tuple[int, int] = (1280, 720)
+    samples: int = Field(64, ge=1)
+    engine: Literal["CYCLES", "BLENDER_EEVEE", "BLENDER_EEVEE_NEXT", "EEVEE", "WORKBENCH"] = "CYCLES"
+    device: Literal["AUTO", "GPU", "CPU"] = "AUTO"
+    background: str = "#E9ECEF"
+    blender: str | None = Field(None, description="Blender executable (default: $BLENDER or 'blender' on PATH)")
+
+
+class Output(_Strict):
+    dir: Path = Path("output")
+
+
+class Config(_Strict):
+    connectors: list[Connector] = Field(min_length=2, max_length=2)
+    cable: Cable
+    obstacles: list[Obstacle] = []
+    render: Render = Render()
+    output: Output = Output()
+
+    @model_validator(mode="after")
+    def _unique_ids(self) -> "Config":
+        ids = [c.id for c in self.connectors] + [o.id for o in self.obstacles]
+        if len(ids) != len(set(ids)):
+            raise ValueError(f"duplicate ids: {ids}")
+        if self.cable.tangent_length_mm < self.cable.root_allowance_mm:
+            raise ValueError("tangent_length_mm must be >= root_allowance_mm")
+        return self
+
+    def resolve_paths(self, base: Path) -> "Config":
+        """Resolve relative model / output paths against `base`."""
+        for item in [*self.connectors, *self.obstacles]:
+            if not item.model.is_absolute():
+                item.model = (base / item.model).resolve()
+        if not self.output.dir.is_absolute():
+            self.output.dir = (base / self.output.dir).resolve()
+        return self
+
+
+def load_config(path: str | Path, base: Path | None = None) -> Config:
+    """Load and validate a recipe. Relative model / output paths are resolved against the
+    directory containing the recipe file (or `base`)."""
+    path = Path(path)
+    with path.open(encoding="utf-8") as fh:
+        data = yaml.safe_load(fh) or {}
+    cfg = Config.model_validate(data)
+    return cfg.resolve_paths(base or path.resolve().parent)

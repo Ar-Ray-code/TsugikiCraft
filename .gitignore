@@ -1,0 +1,9 @@
+# generated
+assets/*.glb
+examples/*/output/
+output/
+# python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/

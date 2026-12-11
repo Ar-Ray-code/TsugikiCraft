@@ -1,0 +1,113 @@
+"""Unit tests (no Blender needed except for the asset-based test, which is skipped if assets are missing)."""
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+from pydantic import ValidationError
+
+from src.core.geometry import Port, connector_ports, load_placed
+from src.core.mesh_builder import hex_to_linear_rgba, sweep_circle
+from src.core.router import RouteProblem, CableSpec, bezier_to_6pt, curvature, make_spline, route_cables, arc_length
+from src.core.schema import Config, Connector, load_config
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def test_config_validation():
+    cfg = load_config(ROOT / "examples" / "001" / "recipe.yaml")
+    assert cfg.connectors[0].model == (ROOT / "assets" / "xt60_male.glb").resolve()  # relative to the recipe
+    assert cfg.output.dir == (ROOT / "examples" / "001" / "output").resolve()
+    assert cfg.cable.min_bend_radius_mm == 22.5
+    assert cfg.connectors[1].rotation_deg == (0.0, 90.0, 45.0)
+    with pytest.raises(ValidationError):
+        Config.model_validate({"connectors": [], "cable": {}})
+    with pytest.raises(ValidationError):
+        Config.model_validate({**cfg.model_dump(), "cable": {**cfg.cable.model_dump(), "colors": {"pos": "red"}}})
+
+
+def test_knot_insertion_keeps_curve():
+    ctrl = np.array([[0, 0, 0], [0, 0, 30], [50, 20, 30], [60, 40, 0]], float)
+    u = np.linspace(0, 1, 50)
+    assert np.allclose(make_spline(ctrl)(u), make_spline(bezier_to_6pt(ctrl))(u), atol=1e-9)
+
+
+def test_curvature_and_length_of_circle_like_arc():
+    # quarter circle (radius 50) approximated by a cubic Bezier: curvature ~ 1/50, length ~ 78.54
+    k = 0.5522847498 * 50
+    ctrl = np.array([[50, 0, 0], [50, k, 0], [k, 50, 0], [0, 50, 0]], float)
+    sp = make_spline(ctrl)
+    kap = curvature(sp, np.linspace(0, 1, 100))
+    assert np.allclose(1 / kap, 50, rtol=3e-2)  # Bezier circle approximation
+    assert arc_length(sp) == pytest.approx(np.pi * 25, rel=1e-3)
+
+
+def test_sweep_is_watertight():
+    t = np.linspace(0, np.pi, 60)
+    path = np.stack([40 * np.cos(t), 40 * np.sin(t), 10 * t], axis=1)
+    mesh = sweep_circle(path, 2.25)
+    assert mesh.is_watertight and mesh.volume > 0
+    assert hex_to_linear_rgba("#FFFFFF")[:3] == [1.0, 1.0, 1.0]
+
+
+def _port(p, d):
+    d = np.asarray(d, float) / np.linalg.norm(d)
+    return Port("p", np.asarray(p, float), d, np.eye(4))
+
+
+def test_router_respects_bend_radius():
+    specs = [CableSpec("pos", _port([3.6, 0, 0], [0, 0, 1]), _port([100, 3.6, 0], [0, 0, 1])),
+             CableSpec("neg", _port([-3.6, 0, 0], [0, 0, 1]), _port([100, -3.6, 0], [0, 0, 1]))]
+    prob = RouteProblem(specs, tangent_length=20, outer_diameter=4.5, min_bend_radius=22.5, min_clearance=2.0, pair_clearance=2.0)
+    routes, info = route_cables(prob)
+    for r in routes:
+        assert r.min_bend_radius_mm >= 22.5 * 0.999
+        assert r.length_mm > 100
+
+
+@pytest.mark.skipif(not (ROOT / "assets" / "xt60_male.glb").exists(), reason="run the Blender asset generator first")
+def test_xt60_ports_pull_out_along_plus_z():
+    c = Connector(id="a", model=ROOT / "assets" / "xt60_male.glb", rotation_deg=(0, 90, 0))
+    ports = connector_ports(load_placed(c), c)
+    # rotated 90deg about Y: local +Z -> world +X
+    assert np.allclose(ports["pos"].direction, [1, 0, 0], atol=1e-6)
+    assert np.linalg.norm(ports["pos"].position - ports["neg"].position) == pytest.approx(7.2, abs=1e-3)
+
+
+OUT001 = ROOT / "examples" / "001" / "output"
+
+
+@pytest.mark.skipif(not (OUT001 / "assembly.glb").exists(), reason="run build on examples/001 first")
+def test_assembly_roundtrip_ports():
+    """assembly.glb uses the same conventions as the assets: ports re-read from it match the report."""
+    import json
+    rep = json.loads((OUT001 / "report.json").read_text())
+    c = Connector(id="asm", model=OUT001 / "assembly.glb", pos_port="xt60_b/port_pos", neg_port="xt60_b/port_neg")
+    ports = connector_ports(load_placed(c), c)
+    exp = rep["connectors"][1]["ports"]["pos"]
+    assert np.allclose(ports["pos"].position, exp["position_mm"], atol=1e-2)
+    assert np.allclose(ports["pos"].direction, exp["direction"], atol=1e-4)
+
+
+def test_bundle_wires_follow_centreline():
+    """Bundle mode: one routed centreline, wires hit their exact ports and keep the pin pitch."""
+    from src.core.bundle import bundle_ends, route_bundle
+
+    def port(p, d=(0, 0, 1)):
+        return _port(p, d)
+
+    a = {"pos": port([3.6, 0, 0]), "neg": port([-3.6, 0, 0])}
+    # far end: pins out of the path plane (planar path, offset normal to the plane) -> 90deg twist
+    b = {"pos": port([100, 3.6, 0]), "neg": port([100, -3.6, 0])}
+    b = {k: _port(v.position, [-1, 0, 0]) for k, v in b.items()}
+    ends = bundle_ends(a, b)
+    assert np.allclose(ends.start.position, 0) and ends.pitch_mm == pytest.approx(7.2)
+    make = lambda r: RouteProblem([CableSpec("bundle", ends.start, ends.end)], tangent_length=20, outer_diameter=11.7,
+                                  min_bend_radius=r, min_clearance=2.0)
+    _, wires, _, info = route_bundle(ends, {k: (a[k], b[k]) for k in ("pos", "neg")}, make, 26.1, 22.5)
+    assert -180.0 <= info["twist_deg"] <= 180.0
+    for w in wires:
+        assert np.allclose(w.centerline[0], w.start.position) and np.allclose(w.centerline[-1], w.end.position)
+    gap = np.linalg.norm(wires[0].centerline - wires[1].centerline, axis=1)
+    assert np.allclose(gap, 7.2, atol=1e-6)          # constant pitch along the whole bundle
+    assert min(w.min_bend_radius_mm for w in wires) >= 22.5

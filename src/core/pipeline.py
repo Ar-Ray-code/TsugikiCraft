@@ -1,0 +1,231 @@
+"""build: config -> routes -> meshes -> collision checks -> assembly.glb + report.json"""
+
+from __future__ import annotations
+
+import datetime as _dt
+import json
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+import trimesh
+
+from . import collision
+from .bundle import bundle_ends, route_bundle
+from .geometry import Port, connector_ports, load_placed
+from .mesh_builder import build_assembly, color_mesh, export_glb, sweep_circle
+from .router import CableRoute, CableSpec, RouteProblem, route_cables
+from .schema import Config
+
+POLARITY_LABEL = {"pos": "red (+)", "neg": "black (-)"}
+
+
+@dataclass
+class BuildResult:
+    report: dict
+    assembly_path: Path
+    report_path: Path
+
+
+def _surface_points(mesh: trimesh.Trimesh, spacing_mm: float = 0.6, cap: int = 60000) -> np.ndarray:
+    n = int(min(cap, max(500, mesh.area / spacing_mm**2)))
+    pts, _ = trimesh.sample.sample_surface(mesh, n, seed=0)
+    return np.vstack([pts, mesh.vertices])
+
+
+def _port_dict(p: Port) -> dict:
+    return {"node": p.name, "position_mm": np.round(p.position, 3).tolist(), "direction": np.round(p.direction, 5).tolist()}
+
+
+def _json_default(o):
+    if isinstance(o, np.generic):
+        return o.item()
+    if isinstance(o, np.ndarray):
+        return o.tolist()
+    raise TypeError(f"not JSON serializable: {type(o).__name__}")
+
+
+def resolve_pair_clearance(cfg: Config, ports) -> tuple[float, str]:
+    """Gap required between the + and - wires. The connector pin pitch fixes the gap at the roots,
+    so by default the requirement is min(min_clearance, pitch gap)."""
+    c = cfg.cable
+    if c.pair_clearance_mm is not None:
+        return c.pair_clearance_mm, f"pair_clearance_mm = {c.pair_clearance_mm} mm (configured)"
+    gaps = [float(np.linalg.norm(pp["pos"].position - pp["neg"].position)) - c.outer_diameter_mm for pp in ports]
+    root_gap = max(0.0, np.floor(min(gaps) * 1000) / 1000)
+    if root_gap < c.min_clearance_mm:
+        return root_gap, (f"limited by connector pin pitch: wire gap at the roots is {root_gap:.2f} mm "
+                          f"(< min_clearance_mm {c.min_clearance_mm}); the pair must not get closer than that")
+    return c.min_clearance_mm, f"min_clearance_mm = {c.min_clearance_mm} mm"
+
+
+def _route_bundle(cfg: Config, ports, obstacle_points):
+    """Route the +/- pair as one abstract cable, then derive the two wires from it."""
+    c = cfg.cable
+    ends = bundle_ends(ports[0], ports[1])
+    od = c.bundle.outer_diameter_mm or (ends.pitch_mm + c.outer_diameter_mm)
+    rmin = c.bundle.min_bend_radius_mm or (c.min_bend_radius_mm + ends.pitch_mm / 2)
+    make_problem = lambda r: RouteProblem(
+        cables=[CableSpec(name="bundle", start=ends.start, end=ends.end)],
+        tangent_length=c.tangent_length_mm,
+        outer_diameter=od,
+        min_bend_radius=r,
+        min_clearance=c.min_clearance_mm,
+        obstacle_points=obstacle_points,
+    )
+    bundle_route, wires, info, winfo = route_bundle(
+        ends, {pol: (ports[0][pol], ports[1][pol]) for pol in ("pos", "neg")}, make_problem, rmin,
+        c.min_bend_radius_mm, optimize_path=c.optimize)
+    bundle_info = {
+        "render_as": c.bundle.render_as,
+        "outer_diameter_mm": round(float(od), 3),
+        "length_mm": round(bundle_route.length_mm, 3),
+        "spline_length_mm": round(bundle_route.spline_length_mm, 3),
+        "min_bend_radius_mm": round(bundle_route.min_bend_radius_mm, 3),
+        "min_bend_radius_at_mm": round(bundle_route.min_bend_radius_at_mm, 2),
+        "required_min_bend_radius_mm": round(float(rmin), 3),
+        "bend_radius_ok": bool(bundle_route.min_bend_radius_mm + 1e-6 >= rmin),
+        "from": _port_dict(ends.start),
+        "to": _port_dict(ends.end),
+        "control_points_mm": np.round(bundle_route.ctrl, 3).tolist(),
+        **winfo,
+    }
+    return wires, info, bundle_route, bundle_info
+
+
+def build(cfg: Config) -> BuildResult:
+    c = cfg.cable
+    placed = [load_placed(conn) for conn in cfg.connectors]
+    obstacles = [load_placed(o) for o in cfg.obstacles]
+    ports = [connector_ports(ps, conn) for ps, conn in zip(placed, cfg.connectors)]
+
+    bodies = {ps.id: ps.combined() for ps in [*placed, *obstacles]}
+    obstacle_points = np.vstack([_surface_points(m) for m in bodies.values()])
+
+    pair_clearance, pair_note = resolve_pair_clearance(cfg, ports)
+    bundle_info = None
+    if c.bundle.enabled:
+        routes, info, bundle_route, bundle_info = _route_bundle(cfg, ports, obstacle_points)
+    else:
+        specs = [CableSpec(name=pol, start=ports[0][pol], end=ports[1][pol]) for pol in ("pos", "neg")]
+        problem = RouteProblem(
+            cables=specs,
+            tangent_length=c.tangent_length_mm,
+            outer_diameter=c.outer_diameter_mm,
+            min_bend_radius=c.min_bend_radius_mm,
+            min_clearance=c.min_clearance_mm,
+            pair_clearance=pair_clearance,
+            obstacle_points=obstacle_points,
+        )
+        routes, info = route_cables(problem, optimize_path=c.optimize)
+
+    if bundle_info and c.bundle.render_as == "single":
+        cable_meshes = {"bundle": color_mesh(sweep_circle(bundle_route.centerline, bundle_info["outer_diameter_mm"] / 2, segments=40),
+                                             c.bundle.color, "cable_bundle")}
+    else:
+        cable_meshes = {
+            r.name: color_mesh(sweep_circle(r.centerline, c.outer_diameter_mm / 2, segments=32), getattr(c.colors, r.name), f"cable_{r.name}")
+            for r in routes
+        }
+    checks = collision.verify(routes, bodies, c.outer_diameter_mm, c.min_clearance_mm, c.root_allowance_mm, pair_clearance)
+    if bundle_info:
+        # the bundle envelope must also stay clear of connectors / obstacles
+        checks += collision.verify([bundle_route], bodies, bundle_info["outer_diameter_mm"], c.min_clearance_mm, c.root_allowance_mm)
+
+    port_frames = {f"{cid}/{p.name}": p.frame for cid, pp in zip([x.id for x in cfg.connectors], ports) for p in pp.values()}
+    scene = build_assembly(placed, cable_meshes, port_frames, obstacles)
+    out_dir = cfg.output.dir
+    out_dir.mkdir(parents=True, exist_ok=True)
+    assembly_path = out_dir / "assembly.glb"
+    export_glb(scene, assembly_path)
+
+    report = make_report(cfg, ports, routes, info, checks, assembly_path)
+    report["summary"]["required_pair_clearance_mm"] = round(float(pair_clearance), 3)
+    report["check_rules"]["pair_clearance"] = pair_note
+    report["mode"] = "bundle" if bundle_info else "separate"
+    if bundle_info:
+        report["bundle"] = bundle_info
+        report["summary"]["bundle_length_mm"] = bundle_info["length_mm"]
+        report["summary"]["bundle_min_bend_radius_mm"] = bundle_info["min_bend_radius_mm"]
+        if not bundle_info["bend_radius_ok"]:
+            report["summary"]["bend_radius_ok"] = False
+            report["warnings"].append(f"bundle: min bend radius {bundle_info['min_bend_radius_mm']:.2f} mm < "
+                                      f"{bundle_info['required_min_bend_radius_mm']} mm")
+            report["status"] = "WARNING"
+    report_path = out_dir / "report.json"
+    report_path.write_text(json.dumps(report, indent=2, ensure_ascii=False, default=_json_default), encoding="utf-8")
+    return BuildResult(report, assembly_path, report_path)
+
+
+def make_report(cfg: Config, ports, routes: list[CableRoute], info: dict, checks, assembly_path: Path) -> dict:
+    c = cfg.cable
+    cables = []
+    for r in routes:
+        cables.append({
+            "name": f"cable_{r.name}",
+            "polarity": r.name,
+            "color": getattr(c.colors, r.name),
+            "label": POLARITY_LABEL[r.name],
+            "from": {"connector": cfg.connectors[0].id, **_port_dict(r.start)},
+            "to": {"connector": cfg.connectors[1].id, **_port_dict(r.end)},
+            "length_mm": round(r.length_mm, 3),
+            "spline_length_mm": round(r.spline_length_mm, 3),
+            "straight_root_length_mm": round(2 * r.tangent_length, 3),
+            "min_bend_radius_mm": round(r.min_bend_radius_mm, 3),
+            "min_bend_radius_at_mm": round(r.min_bend_radius_at_mm, 2),
+            "bend_radius_ok": bool(r.min_bend_radius_mm + 1e-6 >= c.min_bend_radius_mm),
+            "control_points_mm": np.round(r.ctrl, 3).tolist(),
+            "curvature_samples": len(r.curvature_samples),
+        })
+    interference = any(ch.collision for ch in checks)
+    clearance_ok = all(ch.clearance_ok for ch in checks)
+    bend_ok = all(x["bend_radius_ok"] for x in cables)
+    warnings = []
+    for x in cables:
+        if not x["bend_radius_ok"]:
+            warnings.append(f"{x['name']}: min bend radius {x['min_bend_radius_mm']:.2f} mm < {c.min_bend_radius_mm} mm")
+    for ch in checks:
+        if ch.collision:
+            warnings.append(f"interference: {ch.a} <-> {ch.b}")
+        elif not ch.clearance_ok:
+            warnings.append(f"clearance: {ch.a} <-> {ch.b} = {ch.clearance_distance_mm:.2f} mm < {ch.required_clearance_mm} mm")
+    pen = info.get("penalties", {})
+    return {
+        "generated_at": _dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+        "units": "mm",
+        "frame": "world Z-up (assembly.glb is glTF Y-up, metres)",
+        "status": "OK" if (bend_ok and clearance_ok and not interference) else "WARNING",
+        "summary": {
+            "cable_lengths_mm": {x["name"]: x["length_mm"] for x in cables},
+            "min_bend_radius_mm": round(min(x["min_bend_radius_mm"] for x in cables), 3),
+            "required_min_bend_radius_mm": c.min_bend_radius_mm,
+            "bend_radius_ok": bend_ok,
+            "interference": interference,
+            "min_clearance_cable_pair_mm": round(float(min(ch.clearance_distance_mm for ch in checks if ch.b.startswith("cable_"))), 3),
+            "min_clearance_cable_body_mm": round(float(min((ch.clearance_distance_mm for ch in checks if not ch.b.startswith("cable_")), default=float("inf"))), 3),
+            "required_min_clearance_mm": c.min_clearance_mm,
+            "clearance_ok": clearance_ok,
+        },
+        "cable_spec": c.model_dump(mode="json"),
+        "cables": cables,
+        "checks": [ch.as_dict() for ch in checks],
+        "check_rules": {
+            "interference": f"full cable except {c.root_allowance_mm} mm at each port (root allowance)",
+            "clearance": f"cable section outside the straight roots ({c.tangent_length_mm} mm from each port)",
+        },
+        "optimizer": {
+            "stage": info.get("stage"),
+            "optimized": info.get("optimized"),
+            "handles_mm": info.get("handles_mm"),
+            "residual_penalties": {k: round(v, 6) for k, v in pen.items()},
+            "log": info.get("log", []),
+        },
+        "warnings": warnings,
+        "connectors": [
+            {"id": conn.id, "model": str(conn.model), "position_mm": list(conn.position_mm), "rotation_deg": list(conn.rotation_deg),
+             "ports": {k: _port_dict(v) for k, v in pp.items()}}
+            for conn, pp in zip(cfg.connectors, ports)
+        ],
+        "obstacles": [{"id": o.id, "model": str(o.model)} for o in cfg.obstacles],
+        "outputs": {"assembly_glb": str(assembly_path)},
+    }

@@ -1,0 +1,44 @@
+# Example 002: same connectors as 001, but the red/black pair is routed as ONE bundled cable
+# (flat twin). The wires follow the bundle centreline at the XT60 pin pitch.
+# Paths are relative to this file. All lengths in mm, world frame is Z-up / right-handed.
+# rotation_deg = extrinsic X, Y, Z Euler angles (degrees) applied in that order.
+connectors:
+  - id: xt60_a
+    model: ../../assets/xt60_male.glb
+    position_mm: [0.0, 0.0, 0.0]
+    rotation_deg: [0.0, 0.0, 0.0]
+  - id: xt60_b
+    model: ../../assets/xt60_female.glb
+    position_mm: [120.0, 60.0, 40.0]
+    rotation_deg: [0.0, 90.0, 45.0]
+
+cable:
+  wire_awg: 12
+  outer_diameter_mm: 4.5
+  min_bend_radius_mm: 22.5    # minimum bend radius (5 x OD)
+  min_clearance_mm: 3.0       # minimum clearance to connectors / other cables
+  tangent_length_mm: 30.0     # straight section kept at each connector root
+  colors:
+    pos: "#D92323"            # red
+    neg: "#222222"            # black
+  bundle:
+    enabled: true
+    # outer_diameter_mm: 11.7   # default: pin pitch (7.2) + wire OD (4.5)
+    # min_bend_radius_mm: 26.1  # default: wire limit + pitch/2 (inner wire stays >= 22.5)
+    render_as: wires          # wires | single (one sheath tube)
+    color: "#2B2B2B"          # sheath colour for render_as: single
+
+# Future extension: enclosures (e.g. from SolidCraft) used as obstacles.
+# obstacles:
+#   - id: housing
+#     model: ../../assets/housing.stl
+#     position_mm: [0, 0, 0]
+#     rotation_deg: [0, 0, 0]
+
+render:
+  resolution: [1280, 720]
+  samples: 64
+  engine: "CYCLES"
+
+output:
+  dir: output                 # relative to this recipe file
