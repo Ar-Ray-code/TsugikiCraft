@@ -1,12 +1,11 @@
 # Example 003: 002 (bundled red/black pair) routed like panel wiring through four fixed points.
-# At every clamp the cable heading turns 90 deg about one world axis (x, y or z):
-#   xt60_a pull-out +Z -> fix_1 +X (y+90) -> fix_2 +Y (z+90) -> fix_3 -Z (x-90)
-#   -> fix_4 -X (y+90) -> xt60_b (45 deg approach into the rotated connector)
-# Every fixed point uses TWO clamps, one at each end of a 30 mm straight hold, so the harness is
-# forced straight through the point. corner_style: fillet makes every run between two fixed
-# headings an exact straight line -> circular arc (bend-radius limit) -> straight line. Clamps are visual only (never collision-checked); hide them
-# with output.show_clamps: false or --hide-clamps. The route may be much longer than the direct
-# connection.
+# Every fixed point is a CORNER: the harness runs in straight lines along x / y / z between the
+# points and turns 90 deg only at a point (rounded with the bend radius). Two clamps sandwich each
+# point, one on the incoming leg and one on the outgoing leg.
+#   xt60_a pull-out +Z -> fix_1 -> +X -> fix_2 -> +Y -> fix_3 -> -Z -> fix_4 -> -X
+#   -> (45 deg join) -> xt60_b
+# Clamps are visual only (never collision-checked); hide them with output.show_clamps: false or
+# --hide-clamps. The route may be much longer than the direct connection.
 # Paths are relative to this file. All lengths in mm, world frame is Z-up / right-handed.
 # rotation_deg = extrinsic X, Y, Z Euler angles (degrees) applied in that order.
 connectors:
@@ -28,32 +27,24 @@ cable:
   colors:
     pos: "#D92323"            # red
     neg: "#222222"            # black
-  waypoints:                  # in order from xt60_a; constrain the bundle centreline
+  waypoints:                  # corners, in order from xt60_a (bundle centreline)
     - id: fix_1
-      position_mm: [70.0, 0.0, 150.0]
-      turn: {axis: y, deg: 90}    # heading = previous heading (+Z) rotated about y -> +X
-      hold_length_mm: 30.0        # straight hold through the point
-      clamps: 2                   # one clamp at each end of the hold
-      clamp_width_mm: 5.0
+      kind: corner
+      position_mm: [0.0, 0.0, 150.0]
+      turn: {axis: y, deg: 90}    # straight up from xt60_a, then +Z -> +X
     - id: fix_2
-      position_mm: [260.0, 50.0, 150.0]
+      kind: corner
+      position_mm: [280.0, 0.0, 150.0]
       turn: {axis: z, deg: 90}    # +X -> +Y
-      hold_length_mm: 30.0        # straight hold through the point
-      clamps: 2                   # one clamp at each end of the hold
-      clamp_width_mm: 5.0
     - id: fix_3
-      position_mm: [260.0, 110.0, 85.0]
+      kind: corner
+      position_mm: [280.0, 150.0, 150.0]
       turn: {axis: x, deg: -90}   # +Y -> -Z
-      hold_length_mm: 30.0        # straight hold through the point
-      clamps: 2                   # one clamp at each end of the hold
-      clamp_width_mm: 5.0
     - id: fix_4
-      position_mm: [200.0, 110.0, 40.0]
-      turn: {axis: y, deg: 90}    # -Z -> -X
-      hold_length_mm: 30.0        # straight hold through the point
-      clamps: 2                   # one clamp at each end of the hold
-      clamp_width_mm: 5.0
-  corner_style: fillet        # gaps between fixed headings: exact straight -> arc -> straight
+      kind: corner
+      position_mm: [280.0, 150.0, 40.0]
+      turn: {axis: y, deg: 90}    # -Z -> -X (then one 45 deg join into xt60_b)
+  # each corner: clamps: 2 (default), clamp_width_mm: 5, clamp_offset_mm: 3
   # corner_radius_mm: 30.0    # default: bundle bend limit x 1.02
   bundle:
     enabled: true

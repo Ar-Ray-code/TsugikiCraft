@@ -62,7 +62,7 @@ Other commands and options:
 | --- | --- |
 | [`examples/001`](examples/001/recipe.yaml) | XT60 male → XT60 female, 12 AWG red/black wires routed **separately** |
 | [`examples/002`](examples/002/recipe.yaml) | Same harness with the pair routed as **one bundled cable** |
-| [`examples/003`](examples/003/recipe.yaml) | 002 routed like panel wiring through **four fixed points**. The heading turns **90°** about the x, y or z axis at each point. Each point has **two clamps**, and the runs between points are exact straight lines with radius corners (`corner_style: fillet`) |
+| [`examples/003`](examples/003/recipe.yaml) | 002 routed like panel wiring through **four fixed corner points**. The harness runs in straight lines along x / y / z, turns **90°** only at each fixed point, and **two clamps sandwich each point** (one on each leg) |
 
 Relative paths in a recipe (`model`, `output.dir`) are resolved against the recipe file's directory, so every example writes to its own `output/` folder. Generated files (`assets/*.glb`, `output/`) are not tracked.
 
@@ -96,15 +96,23 @@ cable:
     render_as: wires              # wires | single (one sheath tube)
     color: "#2B2B2B"              # sheath colour (render_as: single)
   waypoints:                      # optional fixed routing points (requires bundle.enabled)
+    # kind: corner (panel wiring): straight legs between points, turn only at each point
+    - id: fix_1
+      kind: corner
+      position_mm: [0, 0, 150]    # first corner must lie on the first connector's pull-out line
+      turn: {axis: y, deg: 90}    # optional check; required on the last corner
+      # clamps: 2  clamp_width_mm: 5  clamp_offset_mm: 3   (defaults: one clamp on each leg)
+    # kind: pass (default): the cable passes through the point
     - id: clamp_1
+      kind: pass
       position_mm: [0, 0, 85]
       turn: {axis: y, deg: 90}    # heading = previous heading rotated about a world axis
       # direction: [0, 0, 1]      # ...or an explicit axis (sign automatic); omit both for a free tangent
       hold_length_mm: 30          # optional straight hold through the point, needs turn or direction
       clamps: 2                   # 0 | 1 (centred) | 2 (one at each end of the hold); visual only
       clamp_width_mm: 5
-  corner_style: fillet            # spline (default) | fillet: straight -> arc -> straight between headings
-  # corner_radius_mm: 30          # fillet radius (default: bundle bend limit x 1.02)
+  corner_style: fillet            # pass waypoints: spline (default) | fillet between known headings
+  # corner_radius_mm: 30          # corner / fillet radius (default: bundle bend limit x 1.02)
   optimize: true
 
 obstacles: []                     # enclosures etc. (.stl/.obj in mm Z-up, .glb/.gltf in m Y-up)
@@ -153,9 +161,31 @@ A downloaded XT60 model (e.g. from GrabCAD) can replace the generated one if it 
 * The report adds a `bundle` section: length, bend radius, twist and envelope. The bundle envelope is also checked against the connectors.
 * `render_as: single` exports one sheath tube instead of two wires.
 
-### Waypoints (fixed routing points)
+### Corner points (panel / duct wiring)
 
-`cable.waypoints` force the route through given points, in order from the first connector. Typical uses are clamps, cable ties and ducts in panel or enclosure wiring.
+With `kind: corner`, the fixed points are the **corners of a straight-line route**:
+
+```text
+port A ── straight ──> fix_1 ── straight ──> fix_2 ... fix_n ── straight ──> (join) ── straight ──> port B
+```
+
+* The harness runs in straight lines between the points and changes direction **only at a fixed point**. Each corner is rounded with a circular arc at the bend-radius limit (`corner_radius_mm`, default: bundle limit × 1.02).
+* **Two clamps sandwich each fixed point**, one on the incoming leg and one on the outgoing leg, just outside the bend (`clamp_offset_mm`).
+* The first corner must lie on the first connector's pull-out line.
+* `turn` on a corner is checked against the next corner. On the last corner `turn` is required, because it sets the heading of the last leg.
+* That last leg is joined to the second connector's pull-out line by one implicit corner. In example 003 this is a 45° join into the rotated XT60.
+* Nothing is optimised; the geometry is fully determined by the points and the radius.
+* Every leg must be long enough for the bends, the straight connector roots and the clamps. Otherwise the build stops with an error that names the leg.
+* The +/− twist between the two connector orientations is applied only on straight legs, never inside a bend.
+* The report lists for each corner:
+  * the cable-to-clamp position error and axis error on both legs
+  * the heading change
+  * the fillet tangent length
+  * the corner cut (the distance between the fixed point and the arc)
+
+### Pass-through waypoints
+
+With `kind: pass` (the default), the cable passes through the given points, in order from the first connector. Typical uses are cable ties and single clamps.
 
 * Every waypoint fixes a **position**.
 * `direction` additionally fixes the cable **axis** at that point. The travel sign is chosen automatically.
@@ -171,13 +201,13 @@ A downloaded XT60 model (e.g. from GrabCAD) can replace the generated one if it 
 * Leave enough room for every turn. Each leg of a 90° corner must be at least the bundle bend radius plus half of both clamp widths, otherwise the bend-radius check fails.
 * `corner_style: fillet` makes every gap between two known headings exact: a straight line, a circular arc at the bend-radius limit, then another straight line. Such a gap has no optimisation and wire-like straight runs. It falls back to the spline when the two heading lines are not coplanar, do not meet, or leave no room for the radius. Gaps next to free tangents are always splines.
 * **Clamps**:
-  * `clamps: 1` puts a ring at the point.
-  * `clamps: 2` puts one ring at each end of the `hold_length_mm` straight section, which keeps the harness straight through the point.
+  * Pass waypoints: `clamps: 1` puts a ring at the point (default). `clamps: 2` puts one ring at each end of the `hold_length_mm` straight section.
+  * Corner waypoints: by default there is one clamp on each leg around the corner. `clamps: 1` keeps only the outgoing leg's clamp.
   * Clamps are **visual only**: they are added after routing and verification, and never take part in the optimiser or in the FCL checks.
   * To hide them, set `output.show_clamps: false` or use `build --hide-clamps` (not written to `assembly.glb`). `render --hide-clamps` keeps them in the GLB but does not render them.
 * The assembly gets a `waypoint/<id>` frame node per point and grey `clamp/<id>[_a|_b]` rings.
 
-Waypoints currently constrain the bundle centreline, so they require `bundle.enabled: true`.
+Waypoints currently constrain the bundle centreline, so they require `bundle.enabled: true`. `corner` and `pass` waypoints cannot be mixed in one recipe.
 
 ### Example results
 
@@ -188,13 +218,14 @@ Waypoints currently constrain the bundle centreline, so they require `bundle.ena
 | bundle length / R_min | – | 327.2 mm / 26.7 mm (twist −80°) |
 | interference / clearance | none / OK | none / OK |
 
-Example 003 (four fixed points with 2 clamps each, a 90° heading change at each point, fillet corners):
+Example 003 (four fixed corner points, 2 clamps sandwiching each point):
 
-* bundle 737.9 mm (about 2.3× the 327 mm of 002), R_min 26.6 mm
-* red 719.8 mm (R_min 23.1 mm), black 756.0 mm (R_min 26.8 mm)
-* every point met with 0.000 mm position error, 0.00° axis error and 90.0° heading change
+* route: +Z → fix_1 → +X → fix_2 → +Y → fix_3 → −Z → fix_4 → −X → 45° join → xt60_b
+* bundle 834.4 mm (about 2.6× the 327 mm of 002), R_min 26.6 mm
+* red 816.2 mm (R_min 23.1 mm), black 852.7 mm (R_min 27.4 mm)
+* every corner turns exactly 90.0°; the cable meets every clamp with 0.000 mm position error and 0.00° axis error
 * status OK
-* all 5 gaps are straight/arc/straight; a build takes about 2 s
+* builds in about 1 s (no optimisation)
 
 ## Remote builds (more CPU / GPU rendering)
 
@@ -225,7 +256,8 @@ src/
   core/geometry.py              model loading, unit/axis conventions, port frames
   core/router.py                path generation, optimisation, curvature, length
   core/bundle.py                bundle mode (one abstract cable -> wires)
-  core/waypoints.py             fixed routing points (chained segments)
+  core/waypoints.py             pass-through waypoints (chained segments)
+  core/corners.py               corner points (straight legs + fillets, panel wiring)
   core/mesh_builder.py          tube sweep, materials, glTF assembly
   core/collision.py             FCL interference / clearance
   core/pipeline.py              build: recipe -> assembly.glb + report.json

@@ -12,6 +12,7 @@ import trimesh
 
 from . import collision
 from .bundle import bundle_ends, route_bundle
+from .corners import CornerSpec, corner_report, corner_route
 from .waypoints import ChainProblem, ChainRouter, WaypointSpec, chain_route, resolve_headings, waypoint_report
 from .geometry import YUP_TO_ZUP, Port, connector_ports, load_placed
 from .mesh_builder import build_assembly, color_mesh, export_glb, sweep_circle
@@ -50,33 +51,44 @@ WAYPOINT_TOL_MM = 0.05
 WAYPOINT_ANGLE_TOL_DEG = 1.0
 
 
+def _ring(r_in: float, width: float, centre, axis) -> trimesh.Trimesh:
+    ring = trimesh.creation.annulus(r_min=r_in, r_max=r_in + 1.6, height=width, sections=48)
+    m = trimesh.geometry.align_vectors(np.array([0.0, 0.0, 1.0]), np.asarray(axis, float))
+    m[:3, 3] = centre
+    ring.apply_transform(m)
+    return ring
+
+
 def _add_clamps(scene: trimesh.Scene, cfg: Config, bundle_info: dict) -> int:
     """Waypoint frame nodes and clamp rings. Clamps are visual only: they are added after routing
     and verification, and are never part of the optimiser or the FCL checks."""
     from .mesh_builder import color_mesh as _color
     r_in = bundle_info["outer_diameter_mm"] / 2 + 0.4
+    by_id = {w.id: w for w in cfg.cable.waypoints}
     n = 0
-    for w, rep in zip(cfg.cable.waypoints, bundle_info["waypoints"]):
-        t = np.asarray(rep["tangent"], float)
-        frame = np.eye(4)
-        frame[:3, :3] = trimesh.geometry.align_vectors(np.array([0.0, 0.0, 1.0]), t)[:3, :3]
-        frame[:3, 3] = w.position_mm
-        # same node convention as ports: local +Z (Blender) == cable tangent
-        scene.graph.update(frame_to=f"waypoint/{w.id}", frame_from=scene.graph.base_frame, matrix=frame @ YUP_TO_ZUP)
-        if not cfg.output.show_clamps or w.clamps == 0:
+    for rep in bundle_info["waypoints"]:
+        w = by_id.get(rep["id"])
+        if w is None:                       # implicit join corner: no node, no clamp
             continue
-        if w.clamps == 1:
-            offsets = {"": 0.0}
+        t = np.asarray(rep.get("direction") or rep["tangent"], float)
+        frame = trimesh.geometry.align_vectors(np.array([0.0, 0.0, 1.0]), t)
+        frame[:3, 3] = w.position_mm
+        # same node convention as ports: local +Z (Blender) == cable heading
+        scene.graph.update(frame_to=f"waypoint/{w.id}", frame_from=scene.graph.base_frame, matrix=frame @ YUP_TO_ZUP)
+        if not cfg.output.show_clamps or w.clamp_count() == 0:
+            continue
+        if "clamps" in rep:                 # corner: clamps on the legs around the corner
+            places = [(np.asarray(cl["centre_mm"]), np.asarray(cl["axis"])) for cl in rep["clamps"]]
+        elif w.clamp_count() == 1:
+            places = [(np.asarray(w.position_mm, float), t)]
         else:
             e = w.hold_length_mm / 2 - w.clamp_width_mm / 2
-            offsets = {"_a": -e, "_b": e}
-        for suffix, off in offsets.items():
-            ring = trimesh.creation.annulus(r_min=r_in, r_max=r_in + 1.6, height=w.clamp_width_mm, sections=48)
-            m = frame.copy()
-            m[:3, 3] = np.asarray(w.position_mm, float) + off * t
-            ring.apply_transform(m)
-            name = f"clamp/{w.id}{suffix}"
-            scene.add_geometry(_color(ring, "#9AA0A6", f"clamp_{w.id}{suffix}", roughness=0.35), node_name=name, geom_name=name)
+            places = [(np.asarray(w.position_mm, float) + k * e * t, t) for k in (-1, 1)]
+        for k, (centre, axis) in enumerate(places):
+            suffix = "" if len(places) == 1 else "_ab"[k + 1]
+            name = f"clamp/{w.id}{'_' + suffix if suffix else ''}"
+            scene.add_geometry(_color(_ring(r_in, w.clamp_width_mm, centre, axis), "#9AA0A6", name.replace("/", "_"), roughness=0.35),
+                               node_name=name, geom_name=name)
             n += 1
     return n
 
@@ -101,12 +113,24 @@ def _route_bundle(cfg: Config, ports, obstacle_points):
     ends = bundle_ends(ports[0], ports[1])
     od = c.bundle.outer_diameter_mm or (ends.pitch_mm + c.outer_diameter_mm)
     rmin = c.bundle.min_bend_radius_mm or (c.min_bend_radius_mm + ends.pitch_mm / 2)
-    heads = resolve_headings(ends.start.direction, c.waypoints)
+    heads = resolve_headings(ends.start.direction, c.waypoints) if c.waypoints and c.waypoints[0].kind == "pass" \
+        else [(None, False, None)] * len(c.waypoints)
     wps = [WaypointSpec(w.id, np.asarray(w.position_mm, float), d, w.hold_length_mm, fixed, turn)
            for w, (d, fixed, turn) in zip(c.waypoints, heads)]
     chain_state = {}
 
+    corner_mode = bool(c.waypoints) and c.waypoints[0].kind == "corner"
+    corners = [CornerSpec(w.id, np.asarray(w.position_mm, float),
+                          None if w.turn is None else (w.turn.axis, w.turn.deg),
+                          w.clamp_count(), w.clamp_width_mm, w.clamp_offset_mm) for w in c.waypoints]
+
     def route_fn(r):
+        if corner_mode:
+            radius = max(c.corner_radius_mm or 0.0, r * 1.02)
+            route, infos = corner_route("bundle", ends.start, ends.end, corners, radius, c.tangent_length_mm)
+            chain_state.update(route=route, corners=infos, radius=radius)
+            return route, {"stage": 0, "optimized": False, "log": [
+                f"corner routing: {len(infos)} corner(s) incl. joins, fillet R={radius:.2f} mm (no optimisation)"]}
         if not wps:
             (route,), info = route_cables(make_problem(r), optimize_path=c.optimize)
             return route, info
@@ -143,7 +167,10 @@ def _route_bundle(cfg: Config, ports, obstacle_points):
         "control_points_mm": np.round(bundle_route.ctrl, 3).tolist(),
         **winfo,
     }
-    if wps:
+    if corner_mode:
+        bundle_info["waypoints"] = corner_report(chain_state["route"], chain_state["corners"], chain_state["radius"])
+        bundle_info["corner_routing"] = True
+    elif wps:
         bundle_info["waypoints"] = waypoint_report(chain_state["route"], chain_state["problem"], chain_state["result"])
     return wires, info, bundle_route, bundle_info
 

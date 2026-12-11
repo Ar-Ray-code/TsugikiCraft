@@ -92,7 +92,15 @@ def derive_wires(bundle: CableRoute, ends: BundleEnds, wire_ports: dict[str, tup
     twist = (th1 - th0 + np.pi) % (2 * np.pi) - np.pi   # shortest twist
     s = bundle.arclen
     i0, i1 = np.flatnonzero(free)[[0, -1]]
-    t = np.clip((s - s[i0]) / max(s[i1] - s[i0], 1e-9), 0.0, 1.0)  # 0 on the start root, 1 on the end root
+    # twist profile: only on straight free sections (no twisting inside bends) when the route has
+    # straight legs (corner routing); otherwise uniformly over the free section
+    seg = np.diff(s)
+    straight = (_discrete_curvature(c) < 1e-6) & free
+    w = (straight[:-1] & straight[1:]) * seg
+    if w.sum() < 0.1 * (s[i1] - s[i0]):
+        w = (free[:-1] & free[1:]) * seg
+    cum = np.concatenate([[0.0], np.cumsum(w)])
+    t = np.clip(cum / max(cum[-1], 1e-9), 0.0, 1.0)                   # 0 on the start root, 1 on the end root
     theta = th0 + twist * t
     half = h0 + (h1 - h0) * t
     offset = half[:, None] * (np.cos(theta)[:, None] * nrm + np.sin(theta)[:, None] * bnm)
@@ -112,9 +120,18 @@ def route_bundle(ends: BundleEnds, wire_ports: dict[str, tuple[Port, Port]], rou
     twist makes a wire bend tighter than `wire_rmin`, re-route with a stricter bundle bend radius."""
     rmin = bundle_rmin
     log = []
+    best = None
     for it in range(max_iter):
-        bundle, info = route_fn(rmin)
+        try:
+            bundle, info = route_fn(rmin)
+        except ValueError as exc:            # e.g. fixed corner layout has no room for a larger radius
+            if best is None:
+                raise
+            log.append(f"bundle pass {it + 1}: bundle R>={rmin:.2f} not routable ({exc}); keeping previous pass")
+            bundle, info, wires, winfo, rmin = best
+            break
         wires, winfo = derive_wires(bundle, ends, wire_ports)
+        best = (bundle, info, wires, winfo, rmin)
         worst = min(w.min_bend_radius_mm for w in wires)
         log.append(f"bundle pass {it + 1}: bundle R>={rmin:.2f} -> wire min R {worst:.2f} mm")
         if worst + 1e-6 >= wire_rmin or not optimize_path:

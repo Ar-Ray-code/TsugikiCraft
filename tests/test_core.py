@@ -161,14 +161,21 @@ def test_turn_rotates_previous_heading():
 
 
 def test_turn_validation():
-    cfg = load_config(ROOT / "examples" / "003" / "recipe.yaml").model_dump()
-    assert all(w["turn"] for w in cfg["cable"]["waypoints"])
-    bad = dict(cfg["cable"]["waypoints"][0], direction=(1, 0, 0))
+    cfg = load_config(ROOT / "examples" / "002" / "recipe.yaml").model_dump()
+    turned = {"id": "t", "position_mm": (0, 0, 80), "turn": {"axis": "y", "deg": 90}}
+    with_both = dict(turned, direction=(1, 0, 0))
     with pytest.raises(ValidationError, match="either direction or turn"):
-        Config.model_validate({**cfg, "cable": {**cfg["cable"], "waypoints": [bad]}})
+        Config.model_validate({**cfg, "cable": {**cfg["cable"], "waypoints": [with_both]}})
     free = {"id": "free", "position_mm": (0, 0, 50)}
     with pytest.raises(ValidationError, match="previous heading"):
-        Config.model_validate({**cfg, "cable": {**cfg["cable"], "waypoints": [free, cfg["cable"]["waypoints"][0]]}})
+        Config.model_validate({**cfg, "cable": {**cfg["cable"], "waypoints": [free, turned]}})
+    corner = {"id": "c", "kind": "corner", "position_mm": (0, 0, 80)}
+    with pytest.raises(ValidationError, match="needs a turn"):
+        Config.model_validate({**cfg, "cable": {**cfg["cable"], "waypoints": [corner]}})
+    with pytest.raises(ValidationError, match="mixing"):
+        Config.model_validate({**cfg, "cable": {**cfg["cable"], "waypoints": [dict(corner, turn={"axis": "y", "deg": 90}), dict(free, id="f2")]}})
+    ok = load_config(ROOT / "examples" / "003" / "recipe.yaml")
+    assert all(w.kind == "corner" and w.clamp_count() == 2 for w in ok.cable.waypoints)
 
 
 def test_fillet_segment_is_straight_arc_straight():
@@ -183,3 +190,32 @@ def test_fillet_segment_is_straight_arc_straight():
     # not enough room for the radius / not coplanar -> None (spline fallback)
     assert fillet_segment(np.zeros(3), np.array([1.0, 0, 0]), np.array([20.0, 20, 0]), np.array([0.0, 1, 0]), 30.0) is None
     assert fillet_segment(np.zeros(3), np.array([1.0, 0, 0]), np.array([100.0, 60, 10]), np.array([0.0, 1, 0]), 30.0) is None
+
+
+def test_corner_route_is_manhattan():
+    """kind: corner -> straight legs through the fixed points, fillet arcs only at the corners,
+    two clamps on the legs around each corner, implicit join into the second connector."""
+    from src.core.corners import CornerSpec, corner_report, corner_route
+
+    start = _port([0, 0, 0], [0, 0, 1])
+    end = _port([200, 100, 0], [1, 0, 0])            # pull-out +X -> arrives travelling -X
+    corners = [CornerSpec("c1", np.array([0.0, 0, 120]), ("y", 90)),           # +Z -> +X
+               CornerSpec("c2", np.array([300.0, 0, 120]), ("z", 90)),         # +X -> +Y
+               CornerSpec("c3", np.array([300.0, 100, 120]), ("x", -90))]      # +Y -> -Z, then join -> -X
+    route, infos = corner_route("bundle", start, end, corners, radius=26.0, tangent_length=30)
+    rep = corner_report(route, infos, 26.0)
+    assert [r["heading_change_deg"] for r in rep] == [90.0, 90.0, 90.0, 90.0]
+    assert rep[-1]["kind"].startswith("corner (implicit")
+    assert all(r["position_error_mm"] < 1e-6 and r["direction_error_deg"] < 1e-6 for r in rep)
+    assert all(len(r["clamps"]) == 2 for r in rep[:3])
+    # clamps sandwich the corner: one on the incoming leg, one on the outgoing leg
+    c1 = rep[0]["clamps"]
+    assert c1[0]["at_length_mm"] < rep[0]["at_length_mm"] < c1[1]["at_length_mm"]
+    assert np.allclose(c1[0]["axis"], [0, 0, 1]) and np.allclose(c1[1]["axis"], [1, 0, 0])
+    assert route.min_bend_radius_mm == pytest.approx(26.0, rel=1e-6)
+    # legs are exact straight lines: total = sum of leg lengths minus the fillet savings
+    legs = 120 + 300 + 100 + 120 + 100
+    assert route.length_mm == pytest.approx(legs - 4 * (2 * 26.0 - np.pi / 2 * 26.0), rel=1e-4)
+    # a first corner off the pull-out line is rejected
+    with pytest.raises(ValueError, match="pull-out line"):
+        corner_route("b", start, end, [CornerSpec("x", np.array([5.0, 0, 120]), ("y", 90))], 26.0, 30)

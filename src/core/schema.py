@@ -95,9 +95,15 @@ class Turn(_Strict):
 
 
 class Waypoint(_Strict):
-    """A point the cable (bundle centreline) must pass through, e.g. a clamp or cable tie in a panel."""
+    """A fixed routing point.
+
+    kind: pass   -> the cable passes through the point (optionally with a fixed axis / straight hold).
+    kind: corner -> the point is a CORNER of a straight-line route: the cable runs straight between
+                    corners and turns only here (filleted with the bend radius). By default two
+                    clamps hold the incoming and outgoing legs on either side of the corner."""
 
     id: str = Field(pattern=r"^[A-Za-z0-9_\-]+$")
+    kind: Literal["pass", "corner"] = "pass"
     position_mm: Vec3
     direction: Vec3 | None = Field(
         None, description="optional axis the cable must follow at the point (sign chosen automatically); "
@@ -106,10 +112,15 @@ class Waypoint(_Strict):
         None, description="heading at this point = previous heading (start pull-out direction or previous "
                           "waypoint) rotated about a world axis; the travel sign is fixed")
     hold_length_mm: float = Field(0.0, ge=0, description="straight length held through the point (clamp width)")
-    clamps: Literal[0, 1, 2] = Field(
-        1, description="clamp rings at this point (visual only, never collision-checked): 1 = centred, "
-                       "2 = one at each end of the straight hold (needs hold_length_mm >= 2 x clamp_width_mm)")
-    clamp_width_mm: float = Field(4.0, gt=0)
+    clamps: Literal[0, 1, 2] | None = Field(
+        None, description="clamp rings (visual only, never collision-checked). pass: 1 = centred (default), "
+                          "2 = one at each end of the straight hold. corner: 2 = one on each leg around the "
+                          "corner (default), 1 = outgoing leg only")
+    clamp_width_mm: float = Field(5.0, gt=0)
+    clamp_offset_mm: float = Field(3.0, ge=0, description="corner: gap between the end of the bend and the clamp")
+
+    def clamp_count(self) -> int:
+        return self.clamps if self.clamps is not None else (2 if self.kind == "corner" else 1)
 
     @model_validator(mode="after")
     def _check(self) -> "Waypoint":
@@ -119,7 +130,10 @@ class Waypoint(_Strict):
             raise ValueError(f"waypoint {self.id}: use either direction or turn, not both")
         if self.hold_length_mm > 0 and self.direction is None and self.turn is None:
             raise ValueError(f"waypoint {self.id}: hold_length_mm requires a direction or turn")
-        if self.clamps == 2 and self.hold_length_mm < 2 * self.clamp_width_mm:
+        if self.kind == "corner" and (self.direction is not None or self.hold_length_mm > 0):
+            raise ValueError(f"waypoint {self.id}: corner points take their legs from the neighbouring points; "
+                             f"use turn (optional check / required on the last corner), not direction or hold_length_mm")
+        if self.kind == "pass" and self.clamps == 2 and self.hold_length_mm < 2 * self.clamp_width_mm:
             raise ValueError(f"waypoint {self.id}: clamps: 2 needs hold_length_mm >= 2 x clamp_width_mm "
                              f"({2 * self.clamp_width_mm} mm)")
         return self
@@ -179,7 +193,15 @@ class Config(_Strict):
         if self.cable.waypoints and not self.cable.bundle.enabled:
             raise ValueError("cable.waypoints currently require cable.bundle.enabled: true "
                              "(the waypoints constrain the bundle centreline)")
+        kinds = {w.kind for w in self.cable.waypoints}
+        if len(kinds) > 1:
+            raise ValueError("mixing kind: corner and kind: pass waypoints is not supported")
+        if kinds == {"corner"} and self.cable.waypoints[-1].turn is None:
+            raise ValueError(f"the last corner ({self.cable.waypoints[-1].id}) needs a turn: it sets the heading "
+                             f"towards the second connector")
         for prev, w in zip([None, *self.cable.waypoints], self.cable.waypoints):
+            if w.kind == "corner":
+                continue
             if w.turn is not None and prev is not None and prev.direction is None and prev.turn is None:
                 raise ValueError(f"waypoint {w.id}: turn needs a defined previous heading "
                                  f"(previous waypoint {prev.id} has a free tangent)")
