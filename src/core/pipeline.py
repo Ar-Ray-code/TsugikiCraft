@@ -12,7 +12,7 @@ import trimesh
 
 from . import collision
 from .bundle import bundle_ends, route_bundle
-from .waypoints import ChainProblem, ChainRouter, WaypointSpec, chain_route, waypoint_report
+from .waypoints import ChainProblem, ChainRouter, WaypointSpec, chain_route, resolve_headings, waypoint_report
 from .geometry import YUP_TO_ZUP, Port, connector_ports, load_placed
 from .mesh_builder import build_assembly, color_mesh, export_glb, sweep_circle
 from .router import CableRoute, CableSpec, RouteProblem, route_cables
@@ -90,9 +90,9 @@ def _route_bundle(cfg: Config, ports, obstacle_points):
     ends = bundle_ends(ports[0], ports[1])
     od = c.bundle.outer_diameter_mm or (ends.pitch_mm + c.outer_diameter_mm)
     rmin = c.bundle.min_bend_radius_mm or (c.min_bend_radius_mm + ends.pitch_mm / 2)
-    wps = [WaypointSpec(w.id, np.asarray(w.position_mm, float),
-                        None if w.direction is None else np.asarray(w.direction, float), w.hold_length_mm)
-           for w in c.waypoints]
+    heads = resolve_headings(ends.start.direction, c.waypoints)
+    wps = [WaypointSpec(w.id, np.asarray(w.position_mm, float), d, w.hold_length_mm, fixed, turn)
+           for w, (d, fixed, turn) in zip(c.waypoints, heads)]
     chain_state = {}
 
     def route_fn(r):

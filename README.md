@@ -62,7 +62,7 @@ Other commands and options:
 | --- | --- |
 | [`examples/001`](examples/001/recipe.yaml) | XT60 male → XT60 female, 12 AWG red/black wires routed **separately** |
 | [`examples/002`](examples/002/recipe.yaml) | Same harness with the pair routed as **one bundled cable** |
-| [`examples/003`](examples/003/recipe.yaml) | 002 forced through **four fixed points** (panel wiring: 2 rail clamps with fixed axis + 2 cable ties) |
+| [`examples/003`](examples/003/recipe.yaml) | 002 routed like panel wiring through **four fixed clamps**; at every clamp the heading turns **90°** about the x, y or z axis |
 
 Relative paths in a recipe (`model`, `output.dir`) are resolved against the recipe file's directory, so every example writes to its own `output/` folder. Generated files (`assets/*.glb`, `output/`) are not tracked.
 
@@ -98,8 +98,9 @@ cable:
   waypoints:                      # optional fixed routing points (requires bundle.enabled)
     - id: clamp_1
       position_mm: [0, 0, 85]
-      direction: [0, 0, 1]        # optional axis; omit for a free tangent
-      hold_length_mm: 8           # optional straight hold (clamp width), needs direction
+      turn: {axis: y, deg: 90}    # heading = previous heading rotated about a world axis
+      # direction: [0, 0, 1]      # ...or an explicit axis (sign automatic); omit both for a free tangent
+      hold_length_mm: 8           # optional straight hold (clamp width), needs turn or direction
       # clamp: true               # add a clamp ring to the assembly
   optimize: true
 
@@ -155,6 +156,7 @@ A downloaded XT60 model (e.g. from GrabCAD) can replace the generated one if it 
 
 * Every waypoint fixes a **position**.
 * `direction` additionally fixes the cable **axis** at that point. The travel sign is chosen automatically.
+* `turn: {axis: x|y|z, deg: 90}` sets the heading to the previous heading rotated about a world axis. The previous heading is the start pull-out direction or the previous waypoint's heading. The travel sign is then fixed, which gives orthogonal panel-style routing such as +Z → +X → +Y → −Z → −X. `turn` needs a defined previous heading.
 * `hold_length_mm` keeps the cable straight over a clamp width centred on the point.
 * Waypoints without a direction get a free tangent, chosen by the optimiser.
 * The centreline becomes a chain of B-spline segments, one between each pair of consecutive points, and is tangent-continuous at every waypoint. Handle lengths, free tangents and the interior control points of every segment are optimised together. The objective is the same as before: length, bend radius and obstacle clearance.
@@ -162,6 +164,8 @@ A downloaded XT60 model (e.g. from GrabCAD) can replace the generated one if it 
   * position error (tolerance 0.05 mm)
   * axis error (tolerance 1°)
   * the arc length at which the cable passes it
+  * the heading change from the previous point
+* Leave enough room for every turn. Each leg of a 90° corner must be at least the bundle bend radius plus half of both clamp widths, otherwise the bend-radius check fails.
 * The assembly gets `waypoint/<id>` frame nodes and grey `clamp/<id>` rings. The rings are for visualisation only and are not collision-checked.
 
 Waypoints currently constrain the bundle centreline, so they require `bundle.enabled: true`.
@@ -175,12 +179,22 @@ Waypoints currently constrain the bundle centreline, so they require `bundle.ena
 | bundle length / R_min | – | 327.2 mm / 26.7 mm (twist −80°) |
 | interference / clearance | none / OK | none / OK |
 
-Example 003 (four fixed points):
+Example 003 (four clamps, a 90° heading change at each):
 
-* bundle 509.5 mm, R_min 26.8 mm
-* red 492.0 mm, black 527.0 mm
-* all waypoints met with 0.000 mm position error and 0.00° axis error
+* bundle 674.5 mm (about 2.1× the 327 mm of 002), R_min 26.8 mm
+* red 656.4 mm (R_min 23.3 mm), black 692.6 mm (R_min 28.4 mm)
+* every clamp met with 0.000 mm position error, 0.00° axis error and 90.0° heading change
 * status OK
+
+## Remote builds (more CPU / GPU rendering)
+
+Optimisation is CPU-bound and Cycles is much faster on a CUDA/OptiX GPU. `tools/remote_build.sh` syncs the sources to another machine over SSH, runs build (and render), and copies `output/` back:
+
+```bash
+tools/remote_build.sh user@workstation examples/003/recipe.yaml --render
+```
+
+The remote machine needs `tar`, `uv` and Blender. The renderer auto-detects OptiX / CUDA / HIP / oneAPI / Metal and otherwise falls back to the CPU.
 
 ## Obstacles
 
@@ -207,6 +221,7 @@ src/
   core/pipeline.py              build: recipe -> assembly.glb + report.json
   render/render_scene.py        Blender: auto framing, 3-point light, GPU/CPU Cycles
   cli.py                        Typer CLI (build / render / assets)
+tools/remote_build.sh           build / render on another machine over SSH
 examples/00N/recipe.yaml        recipes
 tests/                          pytest
 ```

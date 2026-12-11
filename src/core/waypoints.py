@@ -33,6 +33,34 @@ class WaypointSpec:
     position: np.ndarray
     direction: np.ndarray | None = None     # axis (unit) or None = free
     hold_length: float = 0.0
+    fixed_sign: bool = False                # True: direction is the travel direction (no auto flip)
+    turn: str | None = None                 # e.g. "y+90" (for the report)
+
+
+def rotate_heading(heading: np.ndarray, axis: str, deg: float) -> np.ndarray:
+    """Rotate a heading about a world axis (right-handed)."""
+    from scipy.spatial.transform import Rotation
+    v = Rotation.from_euler(axis, deg, degrees=True).apply(heading)
+    v[np.abs(v) < 1e-12] = 0.0
+    return v / np.linalg.norm(v)
+
+
+def resolve_headings(start_dir: np.ndarray, waypoints) -> list[tuple[np.ndarray | None, bool, str | None]]:
+    """Per recipe waypoint: (direction, fixed_sign, turn label). `turn` rotates the previous heading."""
+    out = []
+    heading = np.asarray(start_dir, float)
+    for w in waypoints:
+        if w.turn is not None:
+            d = rotate_heading(heading, w.turn.axis, w.turn.deg)
+            out.append((d, True, f"{w.turn.axis}{w.turn.deg:+g}"))
+            heading = d
+        elif w.direction is not None:
+            d = np.asarray(w.direction, float)
+            out.append((d / np.linalg.norm(d), False, None))
+            heading = d / np.linalg.norm(d)
+        else:
+            out.append((None, False, None))
+    return out
 
 
 @dataclass
@@ -91,7 +119,8 @@ class ChainRouter:
                 continue
             chord = pts[k + 2] - pts[k]                     # previous -> next point
             d = _unit(w.direction)
-            d = d if d @ chord >= 0 else -d                 # choose the travel sign
+            if not w.fixed_sign:
+                d = d if d @ chord >= 0 else -d             # choose the travel sign
             if w.hold_length > 0:
                 h = w.hold_length / 2
                 nodes.append(_Node(w.position - h * d, d, wp=k, hold_to_next=True))
@@ -272,10 +301,19 @@ def waypoint_report(route: CableRoute, p: ChainProblem, res: ChainResult) -> lis
             "at_length_mm": round(float(route.arclen[i]), 2),
             "tangent": np.round(tang[i], 4).tolist(),
             "direction_fixed": w.direction is not None,
+            "turn": w.turn,
+            "direction": None if w.direction is None else np.round(_unit(w.direction), 5).tolist(),
             "hold_length_mm": w.hold_length,
         }
         if w.direction is not None:
-            ang = np.degrees(np.arccos(min(1.0, abs(float(tang[i] @ _unit(w.direction))))))
+            dot = float(tang[i] @ _unit(w.direction))
+            ang = np.degrees(np.arccos(min(1.0, dot if w.fixed_sign else abs(dot))))
             item["direction_error_deg"] = round(float(ang), 3)
         out.append(item)
+    # heading change between consecutive points (and from the start pull-out)
+    prev = _unit(p.start.direction)
+    for item in out:
+        t = np.asarray(item["tangent"], float)
+        item["heading_change_deg"] = round(float(np.degrees(np.arccos(np.clip(prev @ t, -1, 1)))), 2)
+        prev = t
     return out

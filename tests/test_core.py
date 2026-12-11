@@ -143,3 +143,29 @@ def test_waypoints_require_bundle():
     cfg["cable"]["waypoints"][0]["hold_length_mm"] = 5
     with pytest.raises(ValidationError, match="requires a direction"):
         Config.model_validate(cfg)
+
+
+def test_turn_rotates_previous_heading():
+    """turn: each waypoint heading = previous heading rotated 90 deg about a world axis."""
+    from src.core.schema import Waypoint
+    from src.core.waypoints import resolve_headings
+
+    wps = [Waypoint(id="a", position_mm=(0, 0, 0), turn={"axis": "y", "deg": 90}),
+           Waypoint(id="b", position_mm=(0, 0, 0), turn={"axis": "z", "deg": 90}),
+           Waypoint(id="c", position_mm=(0, 0, 0), turn={"axis": "x", "deg": -90}),
+           Waypoint(id="d", position_mm=(0, 0, 0), turn={"axis": "y", "deg": 90})]
+    heads = resolve_headings(np.array([0.0, 0, 1]), wps)
+    expected = [[1, 0, 0], [0, 1, 0], [0, 0, -1], [-1, 0, 0]]
+    for (d, fixed, _), e in zip(heads, expected):
+        assert fixed and np.allclose(d, e, atol=1e-9)
+
+
+def test_turn_validation():
+    cfg = load_config(ROOT / "examples" / "003" / "recipe.yaml").model_dump()
+    assert all(w["turn"] for w in cfg["cable"]["waypoints"])
+    bad = dict(cfg["cable"]["waypoints"][0], direction=(1, 0, 0))
+    with pytest.raises(ValidationError, match="either direction or turn"):
+        Config.model_validate({**cfg, "cable": {**cfg["cable"], "waypoints": [bad]}})
+    free = {"id": "free", "position_mm": (0, 0, 50)}
+    with pytest.raises(ValidationError, match="previous heading"):
+        Config.model_validate({**cfg, "cable": {**cfg["cable"], "waypoints": [free, cfg["cable"]["waypoints"][0]]}})

@@ -87,6 +87,13 @@ class Bundle(_Strict):
         return v
 
 
+class Turn(_Strict):
+    """Heading change at a waypoint: the previous heading rotated about a world axis."""
+
+    axis: Literal["x", "y", "z"]
+    deg: float = Field(90.0, description="right-handed rotation angle about the world axis")
+
+
 class Waypoint(_Strict):
     """A point the cable (bundle centreline) must pass through, e.g. a clamp or cable tie in a panel."""
 
@@ -95,6 +102,9 @@ class Waypoint(_Strict):
     direction: Vec3 | None = Field(
         None, description="optional axis the cable must follow at the point (sign chosen automatically); "
                           "omitted = free tangent chosen by the optimiser")
+    turn: Turn | None = Field(
+        None, description="heading at this point = previous heading (start pull-out direction or previous "
+                          "waypoint) rotated about a world axis; the travel sign is fixed")
     hold_length_mm: float = Field(0.0, ge=0, description="straight length held through the point (clamp width)")
     clamp: bool = Field(True, description="add a clamp ring to the assembly for visualisation")
 
@@ -102,8 +112,10 @@ class Waypoint(_Strict):
     def _check(self) -> "Waypoint":
         if self.direction is not None and sum(v * v for v in self.direction) < 1e-12:
             raise ValueError(f"waypoint {self.id}: direction must be non-zero")
-        if self.hold_length_mm > 0 and self.direction is None:
-            raise ValueError(f"waypoint {self.id}: hold_length_mm requires a direction")
+        if self.direction is not None and self.turn is not None:
+            raise ValueError(f"waypoint {self.id}: use either direction or turn, not both")
+        if self.hold_length_mm > 0 and self.direction is None and self.turn is None:
+            raise ValueError(f"waypoint {self.id}: hold_length_mm requires a direction or turn")
         return self
 
 
@@ -155,6 +167,10 @@ class Config(_Strict):
         if self.cable.waypoints and not self.cable.bundle.enabled:
             raise ValueError("cable.waypoints currently require cable.bundle.enabled: true "
                              "(the waypoints constrain the bundle centreline)")
+        for prev, w in zip([None, *self.cable.waypoints], self.cable.waypoints):
+            if w.turn is not None and prev is not None and prev.direction is None and prev.turn is None:
+                raise ValueError(f"waypoint {w.id}: turn needs a defined previous heading "
+                                 f"(previous waypoint {prev.id} has a free tangent)")
         wids = [w.id for w in self.cable.waypoints]
         if len(wids) != len(set(wids)):
             raise ValueError(f"duplicate waypoint ids: {wids}")

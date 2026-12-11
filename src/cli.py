@@ -52,6 +52,9 @@ def _print_report(rep: dict) -> None:
         )
     for w in (b or {}).get("waypoints", []):
         fixed = f"axis err {w['direction_error_deg']:.2f} deg" if w["direction_fixed"] else "free tangent"
+        if w.get("turn"):
+            fixed += f"   turn {w['turn']} -> heading {w['direction']}"
+        fixed += f"   (heading change {w['heading_change_deg']:.1f} deg)"
         typer.echo(f"  waypoint {w['id']:<12} at {w['at_length_mm']:7.1f} mm   pos err {w['position_error_mm']:.3f} mm   {fixed}")
     typer.echo("  -- interference / clearance --")
     for ch in rep["checks"]:

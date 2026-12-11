@@ -1,8 +1,9 @@
-# Example 003: 002 (bundled red/black pair) with the route forced through four fixed points,
-# as in panel / enclosure wiring: the harness rises from xt60_a, runs along a clamped rail at
-# z = 120 mm, then drops to xt60_b. clamp_1 / clamp_3 also fix the cable axis (rail clamps,
-# held straight over their width); tie_2 / tie_4 fix only the position (cable ties) and the
-# optimiser chooses the tangent there.
+# Example 003: 002 (bundled red/black pair) routed like panel wiring through four fixed clamps.
+# At every clamp the cable heading turns 90 deg about one world axis (x, y or z):
+#   xt60_a pull-out +Z -> clamp_1 +X (y+90) -> clamp_2 +Y (z+90) -> clamp_3 -Z (x-90)
+#   -> clamp_4 -X (y+90) -> xt60_b (45 deg approach into the rotated connector)
+# Each clamp holds the bundle straight over its 8 mm width. The route may be much longer than
+# the direct connection.
 # Paths are relative to this file. All lengths in mm, world frame is Z-up / right-handed.
 # rotation_deg = extrinsic X, Y, Z Euler angles (degrees) applied in that order.
 connectors:
@@ -26,17 +27,21 @@ cable:
     neg: "#222222"            # black
   waypoints:                  # in order from xt60_a; constrain the bundle centreline
     - id: clamp_1
-      position_mm: [0.0, 0.0, 85.0]
-      direction: [0.0, 0.0, 1.0]  # axis only; the travel sign is chosen automatically
+      position_mm: [70.0, 0.0, 150.0]
+      turn: {axis: y, deg: 90}    # heading = previous heading (+Z) rotated about y -> +X
       hold_length_mm: 8.0         # clamp width: held straight over this length
-    - id: tie_2
-      position_mm: [60.0, 0.0, 120.0]
-    - id: clamp_3
-      position_mm: [130.0, 20.0, 120.0]
-      direction: [1.0, 0.0, 0.0]
+    - id: clamp_2
+      position_mm: [260.0, 50.0, 150.0]
+      turn: {axis: z, deg: 90}    # +X -> +Y
       hold_length_mm: 8.0
-    - id: tie_4
-      position_mm: [185.0, 125.0, 40.0]
+    - id: clamp_3
+      position_mm: [260.0, 120.0, 100.0]
+      turn: {axis: x, deg: -90}   # +Y -> -Z
+      hold_length_mm: 8.0
+    - id: clamp_4
+      position_mm: [200.0, 120.0, 40.0]
+      turn: {axis: y, deg: 90}    # -Z -> -X
+      hold_length_mm: 8.0
   bundle:
     enabled: true
     # outer_diameter_mm: 11.7   # default: pin pitch (7.2) + wire OD (4.5)

@@ -198,16 +198,17 @@ def setup_cycles_device(mode: str) -> str:
     except KeyError:
         scene.cycles.device = "CPU"
         return "CPU (cycles prefs unavailable)"
-    valid = [i.identifier for i in prefs.bl_rna.properties["compute_device_type"].enum_items]
+    # compute_device_type is a dynamic enum (enum_items can be empty), so just try each backend
     for backend in ("OPTIX", "CUDA", "HIP", "ONEAPI", "METAL"):
-        if backend not in valid:
-            continue
         try:
             prefs.compute_device_type = backend
             prefs.refresh_devices()
         except Exception:  # noqa: BLE001
             continue
-        gpus = [d for d in prefs.devices if d.type == backend]
+        try:
+            gpus = [d for d in prefs.get_devices_for_type(backend) if d.type == backend]
+        except Exception:  # noqa: BLE001
+            gpus = [d for d in prefs.devices if d.type == backend]
         if gpus:
             for d in prefs.devices:
                 d.use = d.type == backend
@@ -215,7 +216,10 @@ def setup_cycles_device(mode: str) -> str:
             return f"GPU ({backend}: {', '.join(d.name for d in gpus)})"
     if mode == "GPU":
         print("[render_scene] WARNING: no GPU found, falling back to CPU")
-    prefs.compute_device_type = "NONE"
+    try:
+        prefs.compute_device_type = "NONE"
+    except TypeError:
+        pass
     scene.cycles.device = "CPU"
     return "CPU"
 
