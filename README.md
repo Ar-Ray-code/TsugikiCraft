@@ -62,6 +62,7 @@ Other commands and options:
 | --- | --- |
 | [`examples/001`](examples/001/recipe.yaml) | XT60 male → XT60 female, 12 AWG red/black wires routed **separately** |
 | [`examples/002`](examples/002/recipe.yaml) | Same harness with the pair routed as **one bundled cable** |
+| [`examples/003`](examples/003/recipe.yaml) | 002 forced through **four fixed points** (panel wiring: 2 rail clamps with fixed axis + 2 cable ties) |
 
 Relative paths in a recipe (`model`, `output.dir`) are resolved against the recipe file's directory, so every example writes to its own `output/` folder. Generated files (`assets/*.glb`, `output/`) are not tracked.
 
@@ -94,6 +95,12 @@ cable:
     # min_bend_radius_mm: 26.1    # default: wire limit + pitch/2
     render_as: wires              # wires | single (one sheath tube)
     color: "#2B2B2B"              # sheath colour (render_as: single)
+  waypoints:                      # optional fixed routing points (requires bundle.enabled)
+    - id: clamp_1
+      position_mm: [0, 0, 85]
+      direction: [0, 0, 1]        # optional axis; omit for a free tangent
+      hold_length_mm: 8           # optional straight hold (clamp width), needs direction
+      # clamp: true               # add a clamp ring to the assembly
   optimize: true
 
 obstacles: []                     # enclosures etc. (.stl/.obj in mm Z-up, .glb/.gltf in m Y-up)
@@ -142,6 +149,23 @@ A downloaded XT60 model (e.g. from GrabCAD) can replace the generated one if it 
 * The report adds a `bundle` section: length, bend radius, twist and envelope. The bundle envelope is also checked against the connectors.
 * `render_as: single` exports one sheath tube instead of two wires.
 
+### Waypoints (fixed routing points)
+
+`cable.waypoints` force the route through given points, in order from the first connector. Typical uses are clamps, cable ties and ducts in panel or enclosure wiring.
+
+* Every waypoint fixes a **position**.
+* `direction` additionally fixes the cable **axis** at that point. The travel sign is chosen automatically.
+* `hold_length_mm` keeps the cable straight over a clamp width centred on the point.
+* Waypoints without a direction get a free tangent, chosen by the optimiser.
+* The centreline becomes a chain of B-spline segments, one between each pair of consecutive points, and is tangent-continuous at every waypoint. Handle lengths, free tangents and the interior control points of every segment are optimised together. The objective is the same as before: length, bend radius and obstacle clearance.
+* The report lists for each waypoint:
+  * position error (tolerance 0.05 mm)
+  * axis error (tolerance 1°)
+  * the arc length at which the cable passes it
+* The assembly gets `waypoint/<id>` frame nodes and grey `clamp/<id>` rings. The rings are for visualisation only and are not collision-checked.
+
+Waypoints currently constrain the bundle centreline, so they require `bundle.enabled: true`.
+
 ### Example results
 
 | | 001 separate | 002 bundle |
@@ -150,6 +174,13 @@ A downloaded XT60 model (e.g. from GrabCAD) can replace the generated one if it 
 | black (−) length / R_min | 317.0 mm / 23.0 mm | 337.0 mm / 28.2 mm |
 | bundle length / R_min | – | 327.2 mm / 26.7 mm (twist −80°) |
 | interference / clearance | none / OK | none / OK |
+
+Example 003 (four fixed points):
+
+* bundle 509.5 mm, R_min 26.8 mm
+* red 492.0 mm, black 527.0 mm
+* all waypoints met with 0.000 mm position error and 0.00° axis error
+* status OK
 
 ## Obstacles
 
@@ -170,6 +201,7 @@ src/
   core/geometry.py              model loading, unit/axis conventions, port frames
   core/router.py                path generation, optimisation, curvature, length
   core/bundle.py                bundle mode (one abstract cable -> wires)
+  core/waypoints.py             fixed routing points (chained segments)
   core/mesh_builder.py          tube sweep, materials, glTF assembly
   core/collision.py             FCL interference / clearance
   core/pipeline.py              build: recipe -> assembly.glb + report.json
@@ -178,3 +210,7 @@ src/
 examples/00N/recipe.yaml        recipes
 tests/                          pytest
 ```
+
+## License
+
+[Apache License 2.0](LICENSE)

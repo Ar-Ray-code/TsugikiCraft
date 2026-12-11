@@ -12,7 +12,8 @@ import trimesh
 
 from . import collision
 from .bundle import bundle_ends, route_bundle
-from .geometry import Port, connector_ports, load_placed
+from .waypoints import ChainProblem, ChainRouter, WaypointSpec, chain_route, waypoint_report
+from .geometry import YUP_TO_ZUP, Port, connector_ports, load_placed
 from .mesh_builder import build_assembly, color_mesh, export_glb, sweep_circle
 from .router import CableRoute, CableSpec, RouteProblem, route_cables
 from .schema import Config
@@ -45,6 +46,30 @@ def _json_default(o):
     raise TypeError(f"not JSON serializable: {type(o).__name__}")
 
 
+WAYPOINT_TOL_MM = 0.05
+WAYPOINT_ANGLE_TOL_DEG = 1.0
+
+
+def _add_clamps(scene: trimesh.Scene, cfg: Config, bundle_info: dict) -> None:
+    """Visual clamp rings (not collision-checked) and frame nodes at each waypoint."""
+    from .mesh_builder import color_mesh as _color
+    r_in = bundle_info["outer_diameter_mm"] / 2 + 0.4
+    for w, rep in zip(cfg.cable.waypoints, bundle_info["waypoints"]):
+        t = np.asarray(rep["tangent"], float)
+        z = np.array([0.0, 0.0, 1.0])
+        frame = np.eye(4)
+        frame[:3, :3] = trimesh.geometry.align_vectors(z, t)[:3, :3]
+        frame[:3, 3] = w.position_mm
+        # same node convention as ports: local +Z (Blender) == cable tangent
+        scene.graph.update(frame_to=f"waypoint/{w.id}", frame_from=scene.graph.base_frame, matrix=frame @ YUP_TO_ZUP)
+        if not w.clamp:
+            continue
+        ring = trimesh.creation.annulus(r_min=r_in, r_max=r_in + 1.6, height=max(w.hold_length_mm, 4.0), sections=48)
+        ring.apply_transform(frame)
+        scene.add_geometry(_color(ring, "#9AA0A6", f"clamp_{w.id}", roughness=0.35),
+                           node_name=f"clamp/{w.id}", geom_name=f"clamp/{w.id}")
+
+
 def resolve_pair_clearance(cfg: Config, ports) -> tuple[float, str]:
     """Gap required between the + and - wires. The connector pin pitch fixes the gap at the roots,
     so by default the requirement is min(min_clearance, pitch gap)."""
@@ -65,6 +90,21 @@ def _route_bundle(cfg: Config, ports, obstacle_points):
     ends = bundle_ends(ports[0], ports[1])
     od = c.bundle.outer_diameter_mm or (ends.pitch_mm + c.outer_diameter_mm)
     rmin = c.bundle.min_bend_radius_mm or (c.min_bend_radius_mm + ends.pitch_mm / 2)
+    wps = [WaypointSpec(w.id, np.asarray(w.position_mm, float),
+                        None if w.direction is None else np.asarray(w.direction, float), w.hold_length_mm)
+           for w in c.waypoints]
+    chain_state = {}
+
+    def route_fn(r):
+        if not wps:
+            (route,), info = route_cables(make_problem(r), optimize_path=c.optimize)
+            return route, info
+        prob = ChainProblem(ends.start, ends.end, wps, c.tangent_length_mm, od, r, c.min_clearance_mm, obstacle_points)
+        res = ChainRouter(prob).solve(c.optimize)
+        route = chain_route("bundle", prob, res)
+        chain_state.update(problem=prob, result=res, route=route)
+        return route, res.info
+
     make_problem = lambda r: RouteProblem(
         cables=[CableSpec(name="bundle", start=ends.start, end=ends.end)],
         tangent_length=c.tangent_length_mm,
@@ -74,7 +114,7 @@ def _route_bundle(cfg: Config, ports, obstacle_points):
         obstacle_points=obstacle_points,
     )
     bundle_route, wires, info, winfo = route_bundle(
-        ends, {pol: (ports[0][pol], ports[1][pol]) for pol in ("pos", "neg")}, make_problem, rmin,
+        ends, {pol: (ports[0][pol], ports[1][pol]) for pol in ("pos", "neg")}, route_fn, rmin,
         c.min_bend_radius_mm, optimize_path=c.optimize)
     bundle_info = {
         "render_as": c.bundle.render_as,
@@ -90,6 +130,8 @@ def _route_bundle(cfg: Config, ports, obstacle_points):
         "control_points_mm": np.round(bundle_route.ctrl, 3).tolist(),
         **winfo,
     }
+    if wps:
+        bundle_info["waypoints"] = waypoint_report(chain_state["route"], chain_state["problem"], chain_state["result"])
     return wires, info, bundle_route, bundle_info
 
 
@@ -134,6 +176,8 @@ def build(cfg: Config) -> BuildResult:
 
     port_frames = {f"{cid}/{p.name}": p.frame for cid, pp in zip([x.id for x in cfg.connectors], ports) for p in pp.values()}
     scene = build_assembly(placed, cable_meshes, port_frames, obstacles)
+    if bundle_info and bundle_info.get("waypoints"):
+        _add_clamps(scene, cfg, bundle_info)
     out_dir = cfg.output.dir
     out_dir.mkdir(parents=True, exist_ok=True)
     assembly_path = out_dir / "assembly.glb"
@@ -152,6 +196,18 @@ def build(cfg: Config) -> BuildResult:
             report["warnings"].append(f"bundle: min bend radius {bundle_info['min_bend_radius_mm']:.2f} mm < "
                                       f"{bundle_info['required_min_bend_radius_mm']} mm")
             report["status"] = "WARNING"
+        wps = bundle_info.get("waypoints") or []
+        if wps:
+            bad = [w for w in wps if w["position_error_mm"] > WAYPOINT_TOL_MM
+                   or w.get("direction_error_deg", 0.0) > WAYPOINT_ANGLE_TOL_DEG]
+            report["summary"]["waypoints_ok"] = not bad
+            report["check_rules"]["waypoints"] = (f"centreline within {WAYPOINT_TOL_MM} mm of each waypoint, "
+                                                  f"axis within {WAYPOINT_ANGLE_TOL_DEG} deg where a direction is fixed")
+            for w in bad:
+                report["warnings"].append(f"waypoint {w['id']}: error {w['position_error_mm']} mm / "
+                                          f"{w.get('direction_error_deg', 0)} deg")
+            if bad:
+                report["status"] = "WARNING"
     report_path = out_dir / "report.json"
     report_path.write_text(json.dumps(report, indent=2, ensure_ascii=False, default=_json_default), encoding="utf-8")
     return BuildResult(report, assembly_path, report_path)

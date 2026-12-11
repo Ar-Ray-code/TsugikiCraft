@@ -2,6 +2,7 @@
 name = "tsugikicraft"
 version = "0.1.0"
 description = "CLI 3D cable routing: route cables between connectors, check bend radius / clearance / interference, export glTF and render with Blender"
+license = "Apache-2.0"
 requires-python = ">=3.11,<3.14"
 dependencies = [
     "typer>=0.12",

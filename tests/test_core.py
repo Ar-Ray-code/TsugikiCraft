@@ -104,10 +104,42 @@ def test_bundle_wires_follow_centreline():
     assert np.allclose(ends.start.position, 0) and ends.pitch_mm == pytest.approx(7.2)
     make = lambda r: RouteProblem([CableSpec("bundle", ends.start, ends.end)], tangent_length=20, outer_diameter=11.7,
                                   min_bend_radius=r, min_clearance=2.0)
-    _, wires, _, info = route_bundle(ends, {k: (a[k], b[k]) for k in ("pos", "neg")}, make, 26.1, 22.5)
+    def route_fn(r):
+        (bundle,), info = route_cables(make(r))
+        return bundle, info
+
+    _, wires, _, info = route_bundle(ends, {k: (a[k], b[k]) for k in ("pos", "neg")}, route_fn, 26.1, 22.5)
     assert -180.0 <= info["twist_deg"] <= 180.0
     for w in wires:
         assert np.allclose(w.centerline[0], w.start.position) and np.allclose(w.centerline[-1], w.end.position)
     gap = np.linalg.norm(wires[0].centerline - wires[1].centerline, axis=1)
     assert np.allclose(gap, 7.2, atol=1e-6)          # constant pitch along the whole bundle
     assert min(w.min_bend_radius_mm for w in wires) >= 22.5
+
+
+def test_waypoints_are_hit():
+    """The chain router passes exactly through fixed points, honours fixed axes and the bend radius."""
+    from src.core.waypoints import ChainProblem, ChainRouter, WaypointSpec, chain_route, waypoint_report
+
+    start, end = _port([0, 0, 0], [0, 0, 1]), _port([150, 0, 0], [0, 0, 1])
+    wps = [WaypointSpec("c1", np.array([20.0, 0, 70]), np.array([1.0, 0, 0]), 8.0),
+           WaypointSpec("t2", np.array([110.0, 20, 60]))]
+    prob = ChainProblem(start, end, wps, tangent_length=15, outer_diameter=6, min_bend_radius=20, min_clearance=1)
+    res = ChainRouter(prob).solve()
+    route = chain_route("bundle", prob, res)
+    rep = waypoint_report(route, prob, res)
+    assert all(w["position_error_mm"] < 0.05 for w in rep)
+    assert rep[0]["direction_error_deg"] < 1.0
+    assert route.min_bend_radius_mm >= 20 * 0.999
+    assert np.allclose(route.centerline[0], start.position) and np.allclose(route.centerline[-1], end.position)
+
+
+def test_waypoints_require_bundle():
+    cfg = load_config(ROOT / "examples" / "001" / "recipe.yaml").model_dump()
+    cfg["cable"]["waypoints"] = [{"id": "w", "position_mm": [0, 0, 50]}]
+    with pytest.raises(ValidationError, match="bundle"):
+        Config.model_validate(cfg)
+    cfg["cable"]["bundle"]["enabled"] = True
+    cfg["cable"]["waypoints"][0]["hold_length_mm"] = 5
+    with pytest.raises(ValidationError, match="requires a direction"):
+        Config.model_validate(cfg)

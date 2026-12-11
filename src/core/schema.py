@@ -87,6 +87,26 @@ class Bundle(_Strict):
         return v
 
 
+class Waypoint(_Strict):
+    """A point the cable (bundle centreline) must pass through, e.g. a clamp or cable tie in a panel."""
+
+    id: str = Field(pattern=r"^[A-Za-z0-9_\-]+$")
+    position_mm: Vec3
+    direction: Vec3 | None = Field(
+        None, description="optional axis the cable must follow at the point (sign chosen automatically); "
+                          "omitted = free tangent chosen by the optimiser")
+    hold_length_mm: float = Field(0.0, ge=0, description="straight length held through the point (clamp width)")
+    clamp: bool = Field(True, description="add a clamp ring to the assembly for visualisation")
+
+    @model_validator(mode="after")
+    def _check(self) -> "Waypoint":
+        if self.direction is not None and sum(v * v for v in self.direction) < 1e-12:
+            raise ValueError(f"waypoint {self.id}: direction must be non-zero")
+        if self.hold_length_mm > 0 and self.direction is None:
+            raise ValueError(f"waypoint {self.id}: hold_length_mm requires a direction")
+        return self
+
+
 class Cable(_Strict):
     wire_awg: int = Field(12, ge=0, le=40)
     outer_diameter_mm: float = Field(gt=0)
@@ -103,6 +123,7 @@ class Cable(_Strict):
     )
     colors: CableColors = CableColors()
     bundle: Bundle = Bundle()
+    waypoints: list[Waypoint] = Field([], description="fixed routing points, in order from the first connector")
     optimize: bool = True
 
 
@@ -131,6 +152,12 @@ class Config(_Strict):
         ids = [c.id for c in self.connectors] + [o.id for o in self.obstacles]
         if len(ids) != len(set(ids)):
             raise ValueError(f"duplicate ids: {ids}")
+        if self.cable.waypoints and not self.cable.bundle.enabled:
+            raise ValueError("cable.waypoints currently require cable.bundle.enabled: true "
+                             "(the waypoints constrain the bundle centreline)")
+        wids = [w.id for w in self.cable.waypoints]
+        if len(wids) != len(set(wids)):
+            raise ValueError(f"duplicate waypoint ids: {wids}")
         if self.cable.tangent_length_mm < self.cable.root_allowance_mm:
             raise ValueError("tangent_length_mm must be >= root_allowance_mm")
         return self

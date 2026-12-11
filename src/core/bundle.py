@@ -106,16 +106,14 @@ def derive_wires(bundle: CableRoute, ends: BundleEnds, wire_ports: dict[str, tup
     return wires, info
 
 
-def route_bundle(ends: BundleEnds, wire_ports: dict[str, tuple[Port, Port]], make_problem, bundle_rmin: float,
+def route_bundle(ends: BundleEnds, wire_ports: dict[str, tuple[Port, Port]], route_fn, bundle_rmin: float,
                  wire_rmin: float, optimize_path: bool = True, max_iter: int = 5):
-    """Route the bundle, derive the wires, and if the twist makes a wire bend tighter than
-    `wire_rmin`, re-route with a proportionally stricter bundle bend radius."""
-    from .router import route_cables
-
+    """Route the bundle with `route_fn(rmin) -> (CableRoute, info)`, derive the wires, and if the
+    twist makes a wire bend tighter than `wire_rmin`, re-route with a stricter bundle bend radius."""
     rmin = bundle_rmin
     log = []
     for it in range(max_iter):
-        (bundle,), info = route_cables(make_problem(rmin), optimize_path=optimize_path)
+        bundle, info = route_fn(rmin)
         wires, winfo = derive_wires(bundle, ends, wire_ports)
         worst = min(w.min_bend_radius_mm for w in wires)
         log.append(f"bundle pass {it + 1}: bundle R>={rmin:.2f} -> wire min R {worst:.2f} mm")

@@ -50,6 +50,9 @@ def _print_report(rep: dict) -> None:
             f"  {cab['name']:<10} {cab['label']:<10} length {cab['length_mm']:8.2f} mm   "
             f"min bend R {cab['min_bend_radius_mm']:7.2f} mm (req >= {s['required_min_bend_radius_mm']}) {ok(cab['bend_radius_ok'])}"
         )
+    for w in (b or {}).get("waypoints", []):
+        fixed = f"axis err {w['direction_error_deg']:.2f} deg" if w["direction_fixed"] else "free tangent"
+        typer.echo(f"  waypoint {w['id']:<12} at {w['at_length_mm']:7.1f} mm   pos err {w['position_error_mm']:.3f} mm   {fixed}")
     typer.echo("  -- interference / clearance --")
     for ch in rep["checks"]:
         state = typer.style("INTERFERENCE", fg="red", bold=True) if ch["interference"] else ok(ch["clearance_ok"])
