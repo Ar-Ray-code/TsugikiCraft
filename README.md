@@ -8,7 +8,7 @@ TsugikiCraft is a CLI-only 3D cable routing tool. It routes cables between two a
 * exports a glTF assembly and a JSON report
 * renders an image headlessly with Blender
 
-The MVP targets a red (+) / black (−) wire pair between two **XT60** connectors.
+The MVP targets a red (+) / black (−) wire pair between two **XT60** or two **XT30** connectors.
 
 The pair can be routed **separately** (two independent wires) or **bundled**. In bundle mode the pair is treated as one abstract cable: a single bundle centreline is routed and the wires follow it at the connector pin pitch.
 
@@ -40,6 +40,10 @@ uv run python -m src.cli render --config examples/001/recipe.yaml
 
 # bundled variant of the same harness
 uv run python -m src.cli build  --config examples/002/recipe.yaml
+
+# XT30 harness (generate assets/xt30_male.glb, assets/xt30_female.glb first)
+blender --background --python src/assets_gen/generate_xt30.py
+uv run python -m src.cli build  --config examples/004/recipe.yaml
 ```
 
 The renderer can also be called directly:
@@ -53,7 +57,7 @@ Other commands and options:
 
 * `build --strict`: exit code 1 when any check fails
 * `render --rebuild --samples N --output PATH`
-* `assets`: runs the Blender generator
+* `assets [--connector xt60|xt30]`: runs the Blender generators (default: both XT60 and XT30)
 * `uv run pytest`: unit tests
 
 ## Examples (recipes)
@@ -63,6 +67,8 @@ Other commands and options:
 | [`examples/001`](examples/001/recipe.yaml) | XT60 male → XT60 female, 12 AWG red/black wires routed **separately** |
 | [`examples/002`](examples/002/recipe.yaml) | Same harness with the pair routed as **one bundled cable** |
 | [`examples/003`](examples/003/recipe.yaml) | 002 routed like panel wiring through **four fixed corner points**. The harness runs in straight lines along x / y / z, turns **90°** only at each fixed point, and **two clamps sandwich each point** (one on each leg) |
+| [`examples/004`](examples/004/recipe.yaml) | XT30 male → XT30 female, 16 AWG red/black wires (OD 2.6 mm, R_min 13 mm) routed **separately**, with insulating **heat-shrink sleeves** over both solder joints |
+| [`examples/005`](examples/005/recipe.yaml) | Same XT30 harness (with heat-shrink sleeves) routed as **one bundled cable** (pitch 5.0 mm) |
 
 Relative paths in a recipe (`model`, `output.dir`) are resolved against the recipe file's directory, so every example writes to its own `output/` folder. Generated files (`assets/*.glb`, `output/`) are not tracked.
 
@@ -89,6 +95,14 @@ cable:
   root_allowance_mm: 2.0          # excluded from the connector interference check (solder joint)
   # pair_clearance_mm: 3.0        # default: min(min_clearance, gap given by the pin pitch)
   colors: {pos: "#D92323", neg: "#222222"}
+  heat_shrink:                    # optional insulating sleeves over each solder joint (visual only)
+    enabled: false                # true -> adds heat_shrink/<connector>_<pos|neg> meshes
+    length_mm: 10.0               # total recovered length
+    over_connector_mm: 2.5        # length covering the solder cup behind the port
+    # cup_diameter_mm: 2.8        # solder cup OD (default: wire OD)
+    wall_mm: 0.3                  # recovered wall thickness
+    colors: {pos: "#A51515", neg: "#141414"}
+    # connectors: [xt30_a]        # subset of connector ids (default: all)
   bundle:
     enabled: false                # true -> route the pair as one cable
     # outer_diameter_mm: 11.7     # default: pin pitch + wire OD
@@ -130,8 +144,9 @@ output: {dir: output, show_clamps: true}   # show_clamps: false (or --hide-clamp
 | Model files | glTF files are standard glTF 2.0 (Y-up, metres) and are converted on load. STL/OBJ are assumed to be mm and Z-up; override with `unit_scale` / `up_axis` |
 | Ports | Empty nodes `port_pos` / `port_neg`. Their **local +Z (Blender) is the cable pull-out direction**; after glTF export this is the node's local +Y. glTF extras: `{"port": "pos", "cable_direction": "+Z"}` |
 | XT60 model | Mating face toward −Z, cable side toward +Z, pins along X (pitch 7.2 mm), D-cut chamfers on +Y. Body 15.5 × 8.1 × 16.0 mm |
+| XT30 model | Same frame as XT60 (Amass XT30U). Pins Ø2.0 mm along X (pitch 5.0 mm), body 10.2 × 5.2 mm, length 13.7 mm (male) / 12.4 mm (female) |
 
-A downloaded XT60 model (e.g. from GrabCAD) can replace the generated one if it has the same two port nodes.
+A downloaded XT60 / XT30 model (e.g. from GrabCAD) can replace the generated one if it has the same two port nodes.
 
 ## How it works
 
@@ -228,6 +243,15 @@ Example 003 (four fixed corner points, 2 clamps sandwiching each point):
 * status OK
 * builds in about 1 s (no optimisation)
 
+XT30 examples (16 AWG, OD 2.6 mm, R_min ≥ 13 mm, clearance ≥ 2 mm):
+
+| | 004 separate | 005 bundle |
+| --- | --- | --- |
+| red (+) length / R_min | 199.3 mm / 13.3 mm | 204.9 mm / 14.0 mm |
+| black (−) length / R_min | 202.9 mm / 13.3 mm | 216.9 mm / 16.5 mm |
+| bundle length / R_min | – | 210.8 mm / 15.9 mm (twist −99°) |
+| interference / clearance | none / OK | none / OK |
+
 ## Remote builds (more CPU / GPU rendering)
 
 Optimisation is CPU-bound and Cycles is much faster on a CUDA/OptiX GPU. `tools/remote_build.sh` syncs the sources to another machine over SSH, runs build (and render), and copies `output/` back:
@@ -253,6 +277,7 @@ Limitation: the optimiser keeps cables away from obstacle **surfaces**. A path t
 ```text
 src/
   assets_gen/generate_xt60.py   Blender: XT60 modelling + GLB export (port empties)
+  assets_gen/generate_xt30.py   Blender: XT30 modelling (reuses the XT60 mesh helpers)
   core/schema.py                Pydantic recipe schema
   core/geometry.py              model loading, unit/axis conventions, port frames
   core/router.py                path generation, optimisation, curvature, length
@@ -260,6 +285,7 @@ src/
   core/waypoints.py             pass-through waypoints (chained segments)
   core/corners.py               corner points (straight legs + fillets, panel wiring)
   core/mesh_builder.py          tube sweep, materials, glTF assembly
+  core/heat_shrink.py           heat-shrink sleeves over solder joints (visual only)
   core/collision.py             FCL interference / clearance
   core/pipeline.py              build: recipe -> assembly.glb + report.json
   render/render_scene.py        Blender: auto framing, 3-point light, GPU/CPU Cycles

@@ -1,0 +1,48 @@
+# Example 005: same XT30 connectors as 004, but the red/black pair is routed as ONE bundled cable.
+# XT30 counterpart of examples/002. The wires follow the bundle centreline at the XT30 pin pitch (5.0 mm).
+# Paths are relative to this file. All lengths in mm, world frame is Z-up / right-handed.
+# rotation_deg = extrinsic X, Y, Z Euler angles (degrees) applied in that order.
+connectors:
+  - id: xt30_a
+    model: ../../assets/xt30_male.glb
+    position_mm: [0.0, 0.0, 0.0]
+    rotation_deg: [0.0, 0.0, 0.0]
+  - id: xt30_b
+    model: ../../assets/xt30_female.glb
+    position_mm: [80.0, 40.0, 30.0]
+    rotation_deg: [0.0, 90.0, 45.0]
+
+cable:
+  wire_awg: 16
+  outer_diameter_mm: 2.6      # 16 AWG silicone wire
+  min_bend_radius_mm: 13.0    # minimum bend radius (5 x OD)
+  min_clearance_mm: 2.0       # minimum clearance to connectors / other cables
+  tangent_length_mm: 20.0     # straight section kept at each connector root
+  root_allowance_mm: 1.5      # excluded from the connector interference check (solder joint)
+  colors:
+    pos: "#D92323"            # red
+    neg: "#222222"            # black
+  heat_shrink:                # insulating sleeve over each solder joint (visual only)
+    enabled: true
+    length_mm: 10.0           # total recovered length
+    over_connector_mm: 2.5    # covers the XT30 solder cup (cup protrudes 2.5 mm behind the housing)
+    cup_diameter_mm: 2.8      # XT30 solder cup OD
+    wall_mm: 0.3              # recovered wall thickness
+    colors:
+      pos: "#A51515"
+      neg: "#141414"
+    # connectors: [xt30_a]    # default: both ends
+  bundle:
+    enabled: true
+    # outer_diameter_mm: 7.6    # default: pin pitch (5.0) + wire OD (2.6)
+    # min_bend_radius_mm: 15.5  # default: wire limit + pitch/2
+    render_as: wires          # wires | single (one sheath tube)
+    color: "#2B2B2B"          # sheath colour for render_as: single
+
+render:
+  resolution: [1280, 720]
+  samples: 64
+  engine: "CYCLES"
+
+output:
+  dir: output                 # relative to this recipe file

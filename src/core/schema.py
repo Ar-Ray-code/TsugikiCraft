@@ -139,6 +139,34 @@ class Waypoint(_Strict):
         return self
 
 
+class HeatShrinkColors(CableColors):
+    pos: str = "#A51515"
+    neg: str = "#141414"
+
+
+class HeatShrink(_Strict):
+    """Insulating heat-shrink sleeve over each solder joint (connector solder cup + wire end).
+
+    The sleeve starts `over_connector_mm` behind the port (covering the solder cup, toward the
+    connector) and follows the wire for the rest of `length_mm`. Visual only: added after routing and
+    verification, never part of the optimiser or the FCL checks."""
+
+    enabled: bool = False
+    length_mm: float = Field(10.0, gt=0, description="total sleeve length (recovered)")
+    over_connector_mm: float = Field(2.5, ge=0, description="part covering the solder cup, behind the port")
+    cup_diameter_mm: float | None = Field(
+        None, gt=0, description="diameter of the solder cup the sleeve shrinks onto. Default: wire OD")
+    wall_mm: float = Field(0.3, gt=0, description="recovered wall thickness")
+    colors: HeatShrinkColors = HeatShrinkColors()
+    connectors: list[str] | None = Field(None, description="connector ids to sleeve (default: all)")
+
+    @model_validator(mode="after")
+    def _check(self) -> "HeatShrink":
+        if self.over_connector_mm >= self.length_mm:
+            raise ValueError("heat_shrink.over_connector_mm must be smaller than length_mm")
+        return self
+
+
 class Cable(_Strict):
     wire_awg: int = Field(12, ge=0, le=40)
     outer_diameter_mm: float = Field(gt=0)
@@ -155,6 +183,7 @@ class Cable(_Strict):
     )
     colors: CableColors = CableColors()
     bundle: Bundle = Bundle()
+    heat_shrink: HeatShrink = HeatShrink()
     waypoints: list[Waypoint] = Field([], description="fixed routing points, in order from the first connector")
     corner_style: Literal["spline", "fillet"] = Field(
         "spline", description="waypoint routing: 'fillet' makes every gap between two known headings an exact "
@@ -193,6 +222,10 @@ class Config(_Strict):
         ids = [c.id for c in self.connectors] + [o.id for o in self.obstacles]
         if len(ids) != len(set(ids)):
             raise ValueError(f"duplicate ids: {ids}")
+        hs = self.cable.heat_shrink.connectors
+        unknown = sorted(set(hs or []) - {c.id for c in self.connectors})
+        if unknown:
+            raise ValueError(f"cable.heat_shrink.connectors: unknown connector id(s) {unknown}")
         if self.cable.waypoints and not self.cable.bundle.enabled:
             raise ValueError("cable.waypoints currently require cable.bundle.enabled: true "
                              "(the waypoints constrain the bundle centreline)")

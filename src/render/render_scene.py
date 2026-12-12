@@ -61,8 +61,8 @@ def import_scene(path: str, hide_prefixes: list[str] = ()) -> list[bpy.types.Obj
         meshes.append(o)
     if not meshes:
         raise SystemExit(f"no mesh objects in {path}")
-    for o in meshes:  # smooth cables, keep connector hard edges via auto-smooth-ish angle
-        if o.name.startswith("cable_"):
+    for o in meshes:  # smooth cables & sleeves, keep connector hard edges via auto-smooth-ish angle
+        if o.name.startswith(("cable_", "heat_shrink/")):
             for poly in o.data.polygons:
                 poly.use_smooth = True
     return meshes

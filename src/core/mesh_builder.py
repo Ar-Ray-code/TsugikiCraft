@@ -57,12 +57,15 @@ def rotation_minimizing_frames(path: np.ndarray) -> tuple[np.ndarray, np.ndarray
     return tang, normals, binormals
 
 
-def sweep_circle(path: np.ndarray, radius: float, segments: int = 24, caps: bool = True) -> trimesh.Trimesh:
-    """Sweep a circular section along a polyline -> watertight tube mesh."""
-    prof = circle_profile(radius, segments)
+def sweep_circle(path: np.ndarray, radius, segments: int = 24, caps: bool = True) -> trimesh.Trimesh:
+    """Sweep a circular section along a polyline -> watertight tube mesh.
+
+    `radius` is a scalar or one radius per path point (variable section)."""
+    prof = circle_profile(1.0, segments)
     m = len(prof)
+    r = np.broadcast_to(np.asarray(radius, float), (len(path),))[:, None, None]
     _, nrm, bin_ = rotation_minimizing_frames(path)
-    verts = (path[:, None, :] + prof[None, :, 0, None] * nrm[:, None, :] + prof[None, :, 1, None] * bin_[:, None, :]).reshape(-1, 3)
+    verts = (path[:, None, :] + r * (prof[None, :, 0, None] * nrm[:, None, :] + prof[None, :, 1, None] * bin_[:, None, :])).reshape(-1, 3)
     faces = []
     n = len(path)
     for i in range(n - 1):

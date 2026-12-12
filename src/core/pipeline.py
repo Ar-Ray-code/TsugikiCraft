@@ -15,6 +15,7 @@ from .bundle import bundle_ends, route_bundle
 from .corners import CornerSpec, corner_report, corner_route
 from .waypoints import ChainProblem, ChainRouter, WaypointSpec, chain_route, resolve_headings, waypoint_report
 from .geometry import YUP_TO_ZUP, Port, connector_ports, load_placed
+from .heat_shrink import add_heat_shrink
 from .mesh_builder import build_assembly, color_mesh, export_glb, sweep_circle
 from .router import CableRoute, CableSpec, RouteProblem, route_cables
 from .schema import Config
@@ -221,6 +222,7 @@ def build(cfg: Config) -> BuildResult:
     scene = build_assembly(placed, cable_meshes, port_frames, obstacles)
     if bundle_info and bundle_info.get("waypoints"):
         bundle_info["clamps_in_assembly"] = _add_clamps(scene, cfg, bundle_info)
+    heat_shrink_info = add_heat_shrink(scene, cfg, routes)
     out_dir = cfg.output.dir
     out_dir.mkdir(parents=True, exist_ok=True)
     assembly_path = out_dir / "assembly.glb"
@@ -230,6 +232,13 @@ def build(cfg: Config) -> BuildResult:
     report["summary"]["required_pair_clearance_mm"] = round(float(pair_clearance), 3)
     report["check_rules"]["pair_clearance"] = pair_note
     report["mode"] = "bundle" if bundle_info else "separate"
+    if heat_shrink_info:
+        report["heat_shrink"] = heat_shrink_info
+        report["check_rules"]["heat_shrink"] = ("visual only: excluded from routing and from all collision checks; "
+                                                "+/- sleeve gap per connector is reported (warning if they overlap)")
+        report["warnings"] += heat_shrink_info["warnings"]
+        if any(s.get("pair_gap_mm", 0.0) < 0 for s in heat_shrink_info["sleeves"]):
+            report["status"] = "WARNING"
     if bundle_info:
         report["bundle"] = bundle_info
         report["summary"]["bundle_length_mm"] = bundle_info["length_mm"]

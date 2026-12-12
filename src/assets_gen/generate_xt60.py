@@ -246,7 +246,7 @@ def export(root: bpy.types.Object, path: str) -> None:
     except TypeError:
         kwargs.pop("export_apply")
         bpy.ops.export_scene.gltf(**kwargs)
-    print(f"[generate_xt60] wrote {path}")
+    print(f"[assets_gen] wrote {path}")
 
 
 def main() -> None:

@@ -2,7 +2,7 @@
 
     uv run python -m src.cli build  --config config/sample_xt60.yaml
     uv run python -m src.cli render --config config/sample_xt60.yaml
-    uv run python -m src.cli assets            # regenerate XT60 GLBs via Blender
+    uv run python -m src.cli assets            # regenerate XT60 / XT30 GLBs via Blender
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from .core.pipeline import build as run_build
 from .core.schema import Config, load_config
 
 ROOT = Path(__file__).resolve().parent.parent
-app = typer.Typer(add_completion=False, pretty_exceptions_show_locals=False, help="3D cable routing / verification / rendering for XT60 connectors")
+app = typer.Typer(add_completion=False, pretty_exceptions_show_locals=False, help="3D cable routing / verification / rendering for XT60 / XT30 connectors")
 
 
 def find_blender(cfg: Config | None = None) -> str:
@@ -56,6 +56,12 @@ def _print_report(rep: dict) -> None:
             fixed += f"   turn {w['turn']} -> heading {w['direction']}"
         fixed += f"   (heading change {w['heading_change_deg']:.1f} deg)"
         typer.echo(f"  waypoint {w['id']:<12} at {w['at_length_mm']:7.1f} mm   pos err {w['position_error_mm']:.3f} mm   {fixed}")
+    hs = rep.get("heat_shrink")
+    if hs:
+        for sl in hs["sleeves"]:
+            typer.echo(f"  {sl['name']:<26} {sl['length_mm']:5.1f} mm (cup {sl['over_connector_mm']:.1f} + wire {sl['over_wire_mm']:.1f})   "
+                       f"OD {sl['outer_diameter_cup_mm']:.2f}/{sl['outer_diameter_wire_mm']:.2f} mm   "
+                       f"+/- gap {sl.get('pair_gap_mm', float('nan')):.2f} mm   (visual only)")
     typer.echo("  -- interference / clearance --")
     for ch in rep["checks"]:
         state = typer.style("INTERFERENCE", fg="red", bold=True) if ch["interference"] else ok(ch["clearance_ok"])
@@ -121,11 +127,18 @@ def render(config: Path = typer.Option(..., "--config", "-c", exists=True, dir_o
 
 
 @app.command()
-def assets(out_dir: Path = typer.Option(ROOT / "assets", help="output directory")) -> None:
-    """Generate assets/xt60_male.glb and assets/xt60_female.glb with Blender."""
-    cmd = [find_blender(), "--background", "--factory-startup", "--python", str(ROOT / "src" / "assets_gen" / "generate_xt60.py"),
-           "--", "--out-dir", str(out_dir)]
-    raise typer.Exit(subprocess.run(cmd).returncode)
+def assets(out_dir: Path = typer.Option(ROOT / "assets", help="output directory"),
+           connector: list[str] = typer.Option(["xt60", "xt30"], "--connector", help="connector family to generate (xt60 / xt30, repeatable)")) -> None:
+    """Generate assets/<xt60|xt30>_{male,female}.glb with Blender."""
+    blender = find_blender()
+    for name in connector:
+        script = ROOT / "src" / "assets_gen" / f"generate_{name.lower()}.py"
+        if not script.exists():
+            typer.secho(f"unknown connector '{name}' (no {script.name})", fg="red", err=True)
+            raise typer.Exit(2)
+        rc = subprocess.run([blender, "--background", "--factory-startup", "--python", str(script), "--", "--out-dir", str(out_dir)]).returncode
+        if rc != 0:
+            raise typer.Exit(rc)
 
 
 if __name__ == "__main__":
